@@ -535,3 +535,35 @@ failed cloning creates no unauthorised active member.
 `/v1/members/import` (replicate | clone) and `/v1/members/{id}/lineage`;
 the `/v1/monkeys/*` namespace is the evolution target behind the same
 authority.*
+
+## 19. LEGION Document Intelligence (standalone organ)
+
+A standalone service (:8620) any Monkey or human can call — it works
+without Legion and records auditable evidence; Legion federation
+(knowledge sync) is optional and never load-bearing. Four stages:
+
+1. **Acquisition (OpenCV)** — paper detection (edges + contours),
+   corner polygon, perspective rectification, rotation fix, shadow
+   removal, adaptive threshold, denoise + sharpen. THREE versions are
+   always preserved: original colour / OCR-enhanced / binary — the binary
+   is never forced on the readers (thresholding destroys stamps,
+   signatures, colour marks). A QUALITY GATE precedes OCR: four corners,
+   blur, glare, ink brightness, resolution — a failing page returns
+   "re-shoot needed", never silent garbage.
+2. **Reading (OCRia-nano + LiteParse)** — 32M params, CPU: markdown,
+   JSON, text, bounding boxes, table structure.
+3. **Verification** — independent check of each extracted region against
+   the rectified ORIGINAL crop (never the binary): vision verifier
+   qwen35-vision via the Lappy gateway (proven: image in, correctness
+   score out, 4.7 s); MiniCPM-OCR-Jev as the on-demand second organ
+   (`DOCINTEL_JEV_URL`, score-service shape). **The active verifier is
+   named in every result and in /healthz — a decision without its
+   verifier is "unverified", never faked.**
+4. **Decision (LEGION)** — one auditable record: source bytes (preserved)
+   + sha256, the three images, quality report, extraction, per-region
+   verifications, model versions, decision + reason, traceability (every
+   fact → document/chunk/page/bbox). Append-only archive; DELETE refuses.
+
+Boundary law: the vision lane states what it sees or says nothing;
+the analyst lane (LFM3) proposes summaries, the record is the evidence;
+no stage inherits authority from another.

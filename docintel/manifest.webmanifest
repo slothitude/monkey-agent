@@ -1,0 +1,17 @@
+{
+  "name": "LEGION Document Intelligence",
+  "short_name": "DocIntel",
+  "description": "Standalone scanner / reader / verifier: acquire, OCR, verify, understand documents. Every fact traceable to its page and box.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#05070d",
+  "theme_color": "#00e5ff",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

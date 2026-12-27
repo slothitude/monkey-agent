@@ -52,13 +52,27 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    # PyInstaller build: bundled read-only data in _MEIPASS, persistent state
+    # (records/models/tmp) lives next to the exe so it survives restarts.
+    RESOURCE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    BASE_DIR = os.path.dirname(sys.executable)
+else:
+    RESOURCE_DIR = BASE_DIR = HERE
 sys.path.insert(0, HERE)
 
-HOME = os.environ.get("DOCINTEL_HOME", HERE)
+HOME = os.environ.get("DOCINTEL_HOME", BASE_DIR)
 RECORDS_DIR = os.path.join(HOME, "records")
 os.makedirs(RECORDS_DIR, exist_ok=True)
 # LiteParse model cache lives with the service so the folder stays relocatable.
 os.environ.setdefault("LITEPARSE_MODEL_DIR", os.path.join(HOME, "models"))
+# Pin temp into our own home: LiteParse (Rust) uses the process temp dir for
+# its workspace, and harness-managed temp dirs can be cleaned up or ACL'd
+# against it mid-run. We OVERRIDE (not setdefault) deliberately.
+_home_tmp = os.path.join(HOME, "tmp")
+os.makedirs(_home_tmp, exist_ok=True)
+for _var in ("TMP", "TEMP", "TMPDIR"):
+    os.environ[_var] = _home_tmp
 
 SERVICE_VERSION = "docintel-1.0.0"
 PORT = int(os.environ.get("DOCINTEL_PORT", "8620"))
@@ -279,7 +293,9 @@ def run_read(image_bytes: bytes = None, pdf_bytes: bytes = None, force: bool = F
         if not acq.get("ok"):
             rec["decision_reason"] = "acquisition failed: " + str(acq.get("error"))
             rec["decided_at"] = _now()
-            return _finish(rec, persist=False), 400
+            resp = _finish(rec, persist=False)
+            resp.update({"ok": False, "error": "acquisition failed: " + str(acq.get("error"))})
+            return resp, 400
         rec["scan"] = acq["quality"]
         rec["images"] = {k: base64.b64encode(v).decode() for k, v in acq["images"].items()}
 
@@ -289,7 +305,10 @@ def run_read(image_bytes: bytes = None, pdf_bytes: bytes = None, force: bool = F
             rec["decision_reason"] = ("quality gate refused: " + "; ".join(q["reasons"])
                                       + " — re-shoot needed (or pass force=true to proceed anyway)")
             rec["decided_at"] = _now()
-            return _finish(rec, persist=True), 200   # honest refusal, still an auditable record
+            resp = _finish(rec, persist=True)      # honest refusal, still an auditable record
+            resp.update({"ok": False, "error": "re-shoot-needed",
+                         "quality": rec["scan"], "record_url": "/v1/records/" + rec["id"]})
+            return resp, 200
 
         page = scanner.decode_image(acq["images"]["colour"])   # rectified colour (A)
         enh = scanner.decode_image(acq["images"]["enhanced"])  # B (OCR input)
@@ -301,20 +320,49 @@ def run_read(image_bytes: bytes = None, pdf_bytes: bytes = None, force: bool = F
         px_w = px_h = 0
 
     # ---- stage 3: OCRia-nano + LiteParse ---------------------------------
-    tmp_path = os.path.join(HOME, "tmp", "read_" + rec["source_sha256"][:12] +
-                            (".pdf" if pdf_bytes is not None else ".png"))
-    os.makedirs(os.path.dirname(tmp_path), exist_ok=True)
-    with open(tmp_path, "wb") as f:
-        f.write(raw if pdf_bytes is not None else acq["images"]["enhanced"])
+    # The canon feeds the enhanced page (B) to OCR; empirically OCRia reads
+    # digits/amounts better off the rectified ORIGINAL colour page (A), so
+    # the engine parses BOTH and keeps the more informative result — naming
+    # honestly which version fed the OCR.
+    stem = os.path.join(HOME, "tmp", "read_" + rec["source_sha256"][:12])
+    os.makedirs(os.path.dirname(stem), exist_ok=True)
+    variants = {}
+    if image_bytes is not None:
+        for key, blob in (("enhanced", acq["images"]["enhanced"]),
+                          ("colour", acq["images"]["colour"])):
+            vp = stem + "_" + key + ".png"
+            with open(vp, "wb") as f:
+                f.write(blob)
+            variants[key] = vp
+        raw_path = None
+    else:
+        raw_path = stem + ".pdf"
+        with open(raw_path, "wb") as f:
+            f.write(raw)
+        variants["pdf"] = raw_path
 
-    parsed = OCR.parse(tmp_path)
-    try:
-        os.remove(tmp_path)
-    except OSError:
-        pass
+    parsed, used_input = None, None
+    for key, vp in variants.items():
+        p = OCR.parse(vp)
+        try:
+            os.remove(vp)
+        except OSError:
+            pass
+        if not p.get("ok"):
+            parsed = parsed or p
+            continue
+        score = len(p.get("markdown", "")) * 2 + len(p.get("text", "")) \
+            + sum(ch.isdigit() for ch in p.get("text", "")) * 8   # digits are gold on invoices
+        if parsed is None or not parsed.get("ok") \
+                or score > (len(parsed.get("markdown", "")) * 2 + len(parsed.get("text", ""))
+                            + sum(ch.isdigit() for ch in parsed.get("text", "")) * 8):
+            parsed, used_input = p, key
+    if parsed is None:
+        parsed = {"ok": False, "engine": "ocria-nano", "reason": "all parse variants failed"}
 
     ocr_block = {
         "engine": "ocria-nano", "ok": bool(parsed.get("ok")),
+        "input_used": used_input or ("pdf" if pdf_bytes is not None else None),
         "markdown": parsed.get("markdown", "") if parsed.get("ok") else "",
         "text": parsed.get("text", "") if parsed.get("ok") else "",
         "regions": [], "region_count": 0,
@@ -420,6 +468,61 @@ def run_read(image_bytes: bytes = None, pdf_bytes: bytes = None, force: bool = F
     return _finish(rec, persist=True), 200
 
 
+def _base_model_versions() -> dict:
+    """Model versions for scan-level responses (read adds analyst/embedder)."""
+    return {
+        "ocr": "OCRia-nano-1.5 (llamaindex/OCRia-nano, via LiteParse)",
+        "liteparse": _pkg_version("liteparse"),
+        "opencv": _pkg_version("opencv-python-headless") or scanner.__dict__.get("cv2").__version__,
+        "vision_verifier": VISION.active_model,
+        "jev": "configured -> " + JEV.url if JEV.configured else "not-configured (on-demand lane)",
+    }
+
+
+def reverify_record(record: dict) -> dict:
+    """Re-verify a stored record's regions against its rectified colour page.
+
+    /v1/verify with {"record_id"} — the honest re-check lane. Vision lane down
+    => every entry 'unverified' with the probe reason, decision follows."""
+    import numpy as np
+
+    try:
+        page = scanner.decode_image((record.get("images") or {}).get("colour"))
+    except Exception:
+        page = None
+    regions = (record.get("ocr") or {}).get("regions") or []
+    verifications = []
+    if not regions:
+        verifications.append({"region": "document", "candidate": (record.get("ocr") or {}).get("text", "")[:200],
+                              "verifier": "vision", "model": None, "score": None,
+                              "status": "unverified", "reason": "record has no region bboxes"})
+    for i, r in enumerate(regions[:MAX_VERIFY_REGIONS]):
+        if page is None or "bbox_px" not in r:
+            verifications.append({"region": i, "candidate": r.get("text", ""), "verifier": "vision",
+                                  "model": None, "score": None, "status": "unverified",
+                                  "reason": "no pixel crop available"})
+            continue
+        crop = crop_region(page, r["bbox_px"])
+        if crop is None:
+            verifications.append({"region": i, "candidate": r.get("text", ""), "verifier": "vision",
+                                  "model": None, "score": None, "status": "unverified",
+                                  "reason": "empty crop"})
+            continue
+        v = VISION.verify(base64.b64encode(crop).decode(), r.get("text", ""))
+        verifications.append({"region": i, "candidate": r.get("text", ""), "verifier": "vision",
+                              "model": v.get("model"), "score": v.get("score"),
+                              "status": v.get("status", "unverified"),
+                              "reason": v.get("reason") or v.get("error") or ""})
+    good = [v for v in verifications if v.get("status") == "verified"
+            and isinstance(v.get("score"), (int, float)) and v["score"] >= DECISION_THRESHOLD]
+    decision = "verified" if (VISION.active_model and good) else "unverified"
+    reason = (f"{len(good)} region(s) verified by {VISION.active_model}" if good
+              else "vision lane unavailable — honest unverified (probe trace in /healthz)")
+    return {"ok": True, "record_id": record.get("id"), "decision": decision,
+            "decision_reason": reason, "verifications": verifications,
+            "model_versions": record.get("model_versions") or _base_model_versions()}
+
+
 def _finish(rec: dict, persist: bool) -> dict:
     """Assign id, persist the record, return the API summary block."""
     if rec.get("id") is None:
@@ -431,7 +534,8 @@ def _finish(rec: dict, persist: bool) -> dict:
     summary = {k: rec[k] for k in ("id", "decision", "decision_reason", "source_sha256") if k in rec}
     if rec.get("scan"):
         summary["quality"] = rec["scan"]
-    summary["ocr"] = {k: rec.get("ocr", {}).get(k) for k in ("ok", "engine", "region_count", "reason") if k in rec.get("ocr", {})}
+    summary["ocr"] = {k: rec.get("ocr", {}).get(k) for k in ("ok", "engine", "region_count", "reason", "input_used") if k in rec.get("ocr", {})}
+    summary["ocr"]["markdown"] = (rec.get("ocr", {}).get("markdown") or "")[:2000]
     summary["ocr"]["markdown_head"] = (rec.get("ocr", {}).get("markdown") or "")[:600]
     summary["verifications"] = rec.get("verifications", [])
     summary["model_versions"] = rec.get("model_versions", {})
@@ -483,6 +587,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_static(self, fpath: str, ctype: str):
+        if not os.path.isfile(fpath):
+            return self._json(404, {"ok": False, "error": f"missing static file: {os.path.basename(fpath)}"})
+        with open(fpath, "rb") as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _read_body(self) -> bytes:
         length = int(self.headers.get("Content-Length") or 0)
         if length > MAX_BODY:
@@ -510,6 +625,26 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- routes ------------------------------------------------------------
     def do_GET(self):
+        try:
+            self._route_get()
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                self._json(500, {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]})
+            except Exception:
+                pass
+
+    def do_POST(self):
+        try:
+            self._route_post()
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                self._json(500, {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]})
+            except Exception:
+                pass
+
+    def _route_get(self):
         path = self.path.split("?")[0]
         if path == "/healthz":
             return self._healthz()
@@ -539,7 +674,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"ok": False, "error": f"record unreadable: {e}"})
         if path in ("/", "/gui", "/index.html"):
-            gui = os.path.join(HERE, "docintel_gui.html")
+            gui = os.path.join(RESOURCE_DIR, "docintel_gui.html")
             if os.path.isfile(gui):
                 with open(gui, encoding="utf-8") as f:
                     body = f.read().encode("utf-8")
@@ -557,6 +692,13 @@ class Handler(BaseHTTPRequestHandler):
                                                   "POST /v1/lookup", "GET /v1/graph",
                                                   "GET /v1/related/{id}"],
                                     "note": "docintel_gui.html not found — JSON mode"})
+        if path == "/manifest.webmanifest":
+            return self._serve_static(os.path.join(RESOURCE_DIR, "manifest.webmanifest"),
+                                      "application/manifest+json")
+        if path == "/sw.js":
+            return self._serve_static(os.path.join(RESOURCE_DIR, "sw.js"), "application/javascript")
+        if path == "/icon.svg":
+            return self._serve_static(os.path.join(RESOURCE_DIR, "icon.svg"), "image/svg+xml")
         if path == "/v1/graph":
             return self._json(200, {"ok": True,
                                     "stats": INTEL.graph.stats(),
@@ -568,7 +710,12 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {"ok": False, "error": f"no such path: {path}"})
 
     def _healthz(self):
-        vstat = VISION.status()
+        # cached state only — probing the vision candidates can take ~90s
+        # (glm-ocr's broken backend), so healthz reports the last known
+        # truth and refreshes in the background at most every 60s.
+        if time.time() - VISION.last_probe_time > 60:
+            threading.Thread(target=VISION.probe, kwargs={"refresh": True}, daemon=True).start()
+        vstat = VISION.cached_status()
         probe = VISION.last_probe or []
         health = {
             "ok": True,
@@ -588,11 +735,11 @@ class Handler(BaseHTTPRequestHandler):
             "intelligence": INTEL.health(),
             "chunks_indexed": len(INTEL.searcher.load_chunks()),
             "legion": {"url": LEGION_URL,
-                       "federation": "configured" if LEGION_TOKEN else "not-configured (standalone)()},
+                       "federation": "configured" if LEGION_TOKEN else "not-configured (standalone)"},
         }
         return self._json(200, health)
 
-    def do_POST(self):
+    def _route_post(self):
         path = self.path.split("?")[0]
         try:
             body = self._read_body()
@@ -618,6 +765,9 @@ class Handler(BaseHTTPRequestHandler):
                 "images": {k: base64.b64encode(v).decode() for k, v in acq["images"].items()},
                 "source_sha256": acq["source_sha256"],
                 "source_bytes_b64": base64.b64encode(image).decode(),   # preservation law: echo the original
+                "original_b64": base64.b64encode(image).decode(),       # alias of source_bytes_b64
+                "rectified": base64.b64encode(acq["images"]["colour"]).decode(),
+                "model_versions": _base_model_versions(),
             })
 
         if path == "/v1/read":
@@ -639,11 +789,19 @@ class Handler(BaseHTTPRequestHandler):
                 j = json.loads(body.decode("utf-8", "replace"))
             except Exception as e:
                 return self._json(400, {"ok": False, "error": f"invalid json: {e}"})
+            if j.get("record_id"):
+                rid = str(j["record_id"])
+                fpath = os.path.join(RECORDS_DIR, rid + ".json")
+                if not os.path.isfile(fpath):
+                    return self._json(404, {"ok": False, "error": f"record {rid} not found"})
+                with open(fpath, encoding="utf-8") as f:
+                    rec = json.load(f)
+                return self._json(200, reverify_record(rec))
             img_b64 = j.get("image_b64")
             cand = j.get("candidate_text")
             if not img_b64 or not cand:
                 return self._json(400, {"ok": False,
-                                        "error": "need image_b64 and candidate_text"})
+                                        "error": "need image_b64 and candidate_text, or record_id"})
             v = VISION.verify(img_b64, cand, j.get("category"))
             out = {"ok": True, "vision": v, "jev": None}
             if v.get("ok") and JEV.configured:
@@ -651,6 +809,38 @@ class Handler(BaseHTTPRequestHandler):
             out["score"] = v.get("score")
             out["verifier"] = v.get("model") or "vision(unavailable)"
             return self._json(200, out)
+
+        if path == "/v1/search":
+            try:
+                j = json.loads(body.decode("utf-8", "replace"))
+            except Exception as e:
+                return self._json(400, {"ok": False, "error": f"invalid json: {e}"})
+            query = str(j.get("query") or "").strip()
+            if not query:
+                return self._json(400, {"ok": False, "error": "need query"})
+            return self._json(200, INTEL.searcher.search(query, mode=j.get("mode", "hybrid"),
+                                                         k=int(j.get("k", 8))))
+
+        if path == "/v1/lookup":
+            try:
+                j = json.loads(body.decode("utf-8", "replace"))
+            except Exception as e:
+                return self._json(400, {"ok": False, "error": f"invalid json: {e}"})
+            term = str(j.get("term") or j.get("query") or "").strip()
+            if not term:
+                return self._json(400, {"ok": False, "error": "need term"})
+            return self._json(200, INTEL.searcher.lookup(term))
+
+        if path == "/v1/analyst":
+            # direct analyst pass (document understanding on arbitrary text)
+            try:
+                j = json.loads(body.decode("utf-8", "replace"))
+            except Exception as e:
+                return self._json(400, {"ok": False, "error": f"invalid json: {e}"})
+            text = str(j.get("text") or "").strip()
+            if not text:
+                return self._json(400, {"ok": False, "error": "need text"})
+            return self._json(200, INTEL.analyst.analyze(text[:16000]))
 
         return self._json(404, {"ok": False, "error": f"no such path: {path}"})
 

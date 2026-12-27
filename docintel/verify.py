@@ -29,12 +29,16 @@ import io
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 
 LLAMA_URL = os.environ.get("DOCINTEL_LLAMA_URL", "http://192.168.0.33:8180")
-CANON_CANDIDATES = ["qwen35-4b", "glm-ocr", "omni-look"]
-EXTRA_CANDIDATES = ["qwen35-vision", "d1-omni", "minicpm5"]
+# LIVE PROOF 2026-12-28: qwen35-vision carries the mmproj on llama-swap and
+# answered a real image in 4.7s ("a pinball machine with red flippers") —
+# it leads the canon order; qwen35-4b is the text-only sibling
+CANON_CANDIDATES = ["qwen35-vision", "qwen35-4b", "glm-ocr", "omni-look"]
+EXTRA_CANDIDATES = ["d1-omni", "minicpm5"]
 JEV_URL = os.environ.get("DOCINTEL_JEV_URL", "").strip()
 VERIFY_TIMEOUT = float(os.environ.get("DOCINTEL_VERIFY_TIMEOUT", "90"))
 
@@ -79,6 +83,7 @@ class VisionVerifier:
         self.active_model = None
         self.last_probe = None       # honest trace of the probe
         self.last_error = None
+        self.last_probe_time = 0.0
 
     # ---- low level -------------------------------------------------------
     def _http(self, method: str, path: str, payload=None, timeout=None):
@@ -120,6 +125,7 @@ class VisionVerifier:
     # ---- probe -----------------------------------------------------------
     def probe(self, refresh: bool = False) -> dict:
         """Try candidates in order; the first that answers text over an image wins."""
+        self.last_probe_time = time.time()
         if self.active_model and not refresh:
             return {"ok": True, "model": self.active_model, "probed": self.last_probe}
         trace, b64 = [], _tiny_test_image()
@@ -141,6 +147,13 @@ class VisionVerifier:
     def status(self, refresh: bool = False) -> dict:
         r = self.probe(refresh=refresh)
         return {"model": r.get("model"), "ok": r.get("ok", False)}
+
+    def cached_status(self) -> dict:
+        """Last known state — NO network. healthz stays instant; refresh
+        happens in background threads."""
+        return {"model": self.active_model,
+                "ok": bool(self.active_model),
+                "probed_once": self.last_probe is not None}
 
     # ---- verification ----------------------------------------------------
     def _parse_score_json(self, text: str) -> dict:

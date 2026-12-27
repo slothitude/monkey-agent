@@ -90,10 +90,11 @@ def find_document(img: np.ndarray) -> dict:
     """Find the page in the photo.
 
     Returns {corners: [[x,y]x4 ordered tl,tr,br,bl] | None,
-             method: "quad" | "min-area-rect" | "full-frame"}.
-    corners is None only when the frame itself must stand in for the page
-    (method "full-frame" => the quality gate will report corners_found=False).
-    """
+             method: "quad" | "min-area-rect" | "full-page-scan" | "full-frame"}.
+    corners is None when no quad was found; "full-page-scan" means the page
+    fills the whole frame (a flat scan) — the paper IS the frame, which the
+    quality gate accepts, while a true "full-frame" miss still flags the
+    corner check."""
     h, w = img.shape[:2]
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
@@ -109,20 +110,34 @@ def find_document(img: np.ndarray) -> dict:
             if area < 0.15 * frame_area:
                 continue  # too small to be the page
             peri = cv2.arcLength(c, True)
-            approx = cv2.approxPolyDP(c, 0.02 * peri, True)
-            if len(approx) == 4:
-                return {"corners": order_corners(approx).tolist(), "method": "quad"}
+            # tightest epsilon first: 0.02*peri (~145px at photo scale) cuts
+            # the detected quad well inside the paper and clips real margins
+            for eps_frac in (0.005, 0.01, 0.02):
+                approx = cv2.approxPolyDP(c, eps_frac * peri, True)
+                if len(approx) == 4:
+                    return {"corners": order_corners(approx).tolist(), "method": "quad"}
         # no clean quad: fall back to the rotated min-area rect of the largest blob
         c = biggest[0]
         box = cv2.boxPoints(cv2.minAreaRect(c))
         if cv2.contourArea(c) >= 0.10 * frame_area:
             return {"corners": order_corners(box).tolist(), "method": "min-area-rect"}
+    # no page quad at all: is the paper simply the whole frame (flat scan)?
+    ring = np.concatenate([gray[:3, :].ravel(), gray[-3:, :].ravel(),
+                           gray[:, :3].ravel(), gray[:, -3:].ravel()])
+    if float(np.median(ring)) > 200:
+        return {"corners": None, "method": "full-page-scan"}
     return {"corners": None, "method": "full-frame"}
 
 
 def four_point_transform(img: np.ndarray, corners) -> np.ndarray:
-    """Flatten the quad defined by corners (tl,tr,br,bl) onto a straight page."""
+    """Flatten the quad defined by corners (tl,tr,br,bl) onto a straight page.
+
+    The quad is dilated ~1.5% outward about its centroid first: edge-detect
+    quads land slightly INSIDE the paper, and clipping the outer strip cuts
+    real text (margins, right-hand columns)."""
     pts = np.array(corners, dtype="float32")
+    centroid = pts.mean(axis=0)
+    pts = (centroid + (pts - centroid) * 1.015).astype("float32")
     (tl, tr, br, bl) = pts
     w_top = np.linalg.norm(tr - tl)
     w_bot = np.linalg.norm(br - bl)
@@ -152,9 +167,11 @@ def deskew(img: np.ndarray) -> tuple[np.ndarray, float]:
         edges, rho=1, theta=np.pi / 180, threshold=90,
         minLineLength=max(img.shape[1] // 4, 60), maxLineGap=20,
     )
+    if lines is not None and lines.ndim == 3:      # cv2 < 5 returns (N,1,4)
+        lines = lines[:, 0, :]
     angles = []
     if lines is not None:
-        for x1, y1, x2, y2 in lines[:, 0]:
+        for x1, y1, x2, y2 in lines[:, :4]:         # cv2 5.x returns (N,4)
             a = np.degrees(np.arctan2(y2 - y1, x2 - x1))
             if abs(a) < 15.0:  # only near-horizontal text/baseline lines
                 angles.append(a)
@@ -234,22 +251,26 @@ def quality_gate(colour: np.ndarray, enhanced: np.ndarray, corners_found: bool,
     if lap_var < BLUR_VARIANCE_MIN:
         reasons.append(f"too blurry (laplacian variance {blur_score} < {BLUR_VARIANCE_MIN})")
 
-    # glare: near-saturated pixels + blob check
+    # glare: near-saturated pixels + blob check. A uniformly bright page is
+    # just white paper (a flat scan is ~100% saturated); glare is a specular
+    # hotspot on an otherwise darker photo, so the check only fires when the
+    # page is NOT uniformly bright.
     sat_frac = float(np.count_nonzero(gray >= 250)) / float(h * w)
-    glare = sat_frac > GLARE_FRACTION
+    brightness = round(float(gray.mean()), 1)
+    glare = sat_frac > GLARE_FRACTION and brightness < BRIGHTNESS_MAX - 8
     if glare:
         reasons.append(f"glare detected ({sat_frac:.1%} of page near-saturated)")
 
-    # brightness
-    brightness = round(float(gray.mean()), 1)
-    if brightness < BRIGHTNESS_MIN:
-        reasons.append(f"too dark to read (mean luminance {brightness} < {BRIGHTNESS_MIN})")
-    elif brightness > BRIGHTNESS_MAX:
-        reasons.append(f"washed out (mean luminance {brightness} > {BRIGHTNESS_MAX})")
-
-    # text contrast: share of dark ink in the binary page
+    # brightness — "washed out" is bright AND inkless (contrast gone); a
+    # pristine white scan is bright WITH ink, which is just paper.
     binimg = binarize(enhanced)
     ink_frac = float(np.count_nonzero(binimg == 0)) / float(h * w)
+    if brightness < BRIGHTNESS_MIN:
+        reasons.append(f"too dark to read (mean luminance {brightness} < {BRIGHTNESS_MIN})")
+    elif brightness > BRIGHTNESS_MAX and ink_frac < TEXT_COVERAGE_MIN:
+        reasons.append(f"washed out / blank (mean luminance {brightness}, ink {ink_frac:.3%})")
+
+    # text contrast: share of dark ink in the binary page
     if ink_frac < TEXT_COVERAGE_MIN:
         reasons.append(f"text too light or missing (ink coverage {ink_frac:.3%})")
     elif ink_frac > TEXT_COVERAGE_MAX:
@@ -291,10 +312,11 @@ def acquire(data: bytes) -> dict:
 
     found = find_document(img)
     corners = found["corners"]
+    corners_ok = corners is not None or found["method"] == "full-page-scan"
     if corners is not None:
         page = four_point_transform(img, corners)
     else:
-        page = img.copy()  # full-frame fallback; the gate will flag it
+        page = img.copy()  # flat scan or full-frame fallback
     page, angle = deskew(page)
 
     gray = cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
@@ -302,7 +324,7 @@ def acquire(data: bytes) -> dict:
     enh = enhance(clean)
     binimg = binarize(enh)
 
-    quality = quality_gate(page, enh, corners is not None, found["method"])
+    quality = quality_gate(page, enh, corners_ok, found["method"])
     return {
         "ok": True,
         "quality": quality,
