@@ -209,6 +209,54 @@ pub const MEMBER_TYPES: [&str; 4] = ["native", "external", "remote", "service"];
 pub const PRESENCE_SELF: [&str; 6] = ["registered", "provisioning", "online", "busy", "idle", "unavailable"];
 pub const ADMIN_STATES: [&str; 3] = ["suspended", "revoked", "failed"];
 
+// ---- Brain profiles (Master Spec §12) ---------------------------------------
+//
+// A model is not a member; a model is a resource a member may use. The
+// profile is member-owned CONFIGURATION: which model(s) the member may use,
+// in which mode, through which interface, and what to do when the primary is
+// unavailable. It rides on the member — it never defines the member: changing
+// the model never changes the member's identity. Big-LLM stays an EXTERNAL
+// gateway (integrated, never absorbed); the profile points at models, it
+// does not embed the gateway.
+
+/// mode ∈ one_shot|agent|vision
+pub const BRAIN_MODES: [&str; 3] = ["one_shot", "agent", "vision"];
+/// fallback policy ∈ stop|next|loop
+pub const BRAIN_FALLBACKS: [&str; 3] = ["stop", "next", "loop"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrainProfile {
+    /// primary model — "" = none set (the member runs on designation only)
+    #[serde(default)]
+    pub primary: String,
+    /// alternative models, tried per the fallback policy
+    #[serde(default)]
+    pub alternatives: Vec<String>,
+    /// one_shot | agent | vision (default one_shot)
+    #[serde(default = "default_brain_mode")]
+    pub mode: String,
+    /// interface binding — "" = auto
+    #[serde(default)]
+    pub interface: String,
+    /// stop | next | loop (default stop)
+    #[serde(default = "default_brain_fallback")]
+    pub fallback: String,
+}
+fn default_brain_mode() -> String { "one_shot".into() }
+fn default_brain_fallback() -> String { "stop".into() }
+
+impl Default for BrainProfile {
+    fn default() -> Self {
+        BrainProfile {
+            primary: String::new(),
+            alternatives: Vec::new(),
+            mode: default_brain_mode(),
+            interface: String::new(),
+            fallback: default_brain_fallback(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Member {
     pub id: String,
@@ -233,6 +281,12 @@ pub struct Member {
     #[serde(default)] pub parent_id: String,
     #[serde(default)] pub fingerprint_sig: String,
     #[serde(default)] pub personality: std::collections::BTreeMap<String, String>,
+    // Brain profile (Master Spec §12): a model is not a member; a model is a
+    // resource a member may use. Serde defaults keep every pre-profile
+    // members.json loadable byte-for-byte unchanged — an absent profile
+    // loads as {primary "", alternatives [], mode one_shot, interface "",
+    // fallback stop}.
+    #[serde(default)] pub brain_profile: BrainProfile,
 }
 fn default_type() -> String { "native".into() }
 fn default_registered() -> String { "registered".into() }
@@ -330,8 +384,27 @@ pub struct PermRule {
 fn default_message() -> String { "message".into() }
 fn default_true() -> bool { true }
 
+/// One tamper-evident evidence record (8.5). Every audited action —
+/// proposals, authorisations, actions, outcomes, verification — chains:
+/// hash = sha256(prev_hash|seq|ts|kind|detail). Legacy lines (no hash
+/// fields) predate the chain and are counted honestly, never faked.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AuditEvent { pub ts: String, pub kind: String, pub detail: String }
+pub struct AuditEvent {
+    pub ts: String,
+    pub kind: String,
+    pub detail: String,
+    #[serde(default)] pub seq: u64,
+    #[serde(default)] pub prev_hash: String,
+    #[serde(default)] pub hash: String,
+}
+
+impl AuditEvent {
+    /// The canonical pre-image this record's hash covers.
+    fn chain_preimage(&self) -> String {
+        format!("{}|{}|{}|{}|{}", self.prev_hash, self.seq, self.ts, self.kind, self.detail)
+    }
+    fn chain_hash(&self) -> String { sha256_hex(self.chain_preimage().as_bytes()) }
+}
 
 // ---- Approval queue (5.4) ---------------------------------------------------
 
@@ -483,6 +556,11 @@ pub struct Store {
     pub msg_seq: u64,
     /// monotonic contract creation sequence (same-second ordering tie-break)
     pub contract_seq: u64,
+    /// 8.5 evidence chain: last good hash + seq, and the honest tamper record
+    pub evidence_head: String,
+    pub evidence_seq: u64,
+    pub evidence_tamper: Option<String>,
+    pub evidence_legacy: usize,
 }
 
 impl Store {
@@ -505,12 +583,63 @@ impl Store {
             federated: Self::read_federated(dir.join("federated.json"))?,
             msg_seq: 0,
             contract_seq: 0,
+            evidence_head: String::new(),
+            evidence_seq: 0,
+            evidence_tamper: None,
+            evidence_legacy: 0,
         };
         // seq must RESUME above the stored history — a restart resetting the
         // counter to 0 would hand out seqs below old messages and make
         // since=<old-max> polls (connectors, bridges) permanently blind.
         st.msg_seq = st.messages.iter().map(|m| m.seq).max().unwrap_or(0);
         st.contract_seq = st.contracts.values().map(|c| c.seq).max().unwrap_or(0);
+        // 8.5: verify the evidence chain on EVERY load. Tamper is named and
+        // remembered — the chain continues from the last good record, so the
+        // broken link stays visible in the file forever (never silently healed).
+        {
+            let mut expect_prev = String::new();
+            let mut expect_seq: u64 = 0;
+            let mut legacy = 0usize;
+            let mut tamper: Option<String> = None;
+            let mut last_good = String::new();
+            let mut last_good_seq: u64 = 0;
+            for (i, ev) in st.audit.iter().enumerate() {
+                if ev.hash.is_empty() && ev.prev_hash.is_empty() {
+                    legacy += 1;
+                    continue;
+                }
+                if tamper.is_none() {
+                    let mut bad: Option<String> = None;
+                    if ev.prev_hash != expect_prev {
+                        bad = Some(format!(
+                            "line {}: prev_hash does not link to the chain (expected {}…, got {}…)",
+                            i + 1,
+                            &expect_prev[..expect_prev.len().min(8)],
+                            &ev.prev_hash[..ev.prev_hash.len().min(8)]));
+                    } else if ev.seq != expect_seq + 1 && expect_seq != 0 {
+                        bad = Some(format!(
+                            "line {}: seq {} breaks the sequence (expected {})",
+                            i + 1, ev.seq, expect_seq + 1));
+                    } else if ev.chain_hash() != ev.hash {
+                        bad = Some(format!(
+                            "line {}: content hash mismatch — this record was altered",
+                            i + 1));
+                    }
+                    if let Some(desc) = bad {
+                        tamper = Some(desc);
+                        continue; // keep scanning to count the undamaged tail
+                    }
+                }
+                last_good = ev.hash.clone();
+                last_good_seq = ev.seq;
+                expect_prev = ev.hash.clone();
+                expect_seq = ev.seq;
+            }
+            st.evidence_head = last_good;
+            st.evidence_seq = last_good_seq;
+            st.evidence_tamper = tamper;
+            st.evidence_legacy = legacy;
+        }
         st.migrate_credentials();
         Ok(st)
     }
@@ -765,7 +894,19 @@ impl Store {
     }
 
     pub fn audit(&mut self, kind: &str, detail: &str) -> Result<()> {
-        let ev = AuditEvent { ts: now_iso(), kind: kind.into(), detail: detail.into() };
+        // 8.5: every audited action is a chain record. The hash covers the
+        // canonical pre-image; a fork after tampering keeps the break visible.
+        self.evidence_seq += 1;
+        let mut ev = AuditEvent {
+            ts: now_iso(),
+            kind: kind.into(),
+            detail: detail.into(),
+            seq: self.evidence_seq,
+            prev_hash: self.evidence_head.clone(),
+            hash: String::new(),
+        };
+        ev.hash = ev.chain_hash();
+        self.evidence_head = ev.hash.clone();
         println!("[audit] {} {}", ev.kind, ev.detail);
         use std::io::Write;
         let mut f = fs::OpenOptions::new().create(true).append(true)
@@ -828,6 +969,7 @@ impl Store {
                 created_at: now_iso(), last_heartbeat: 0.0,
                 parent_id: String::new(), fingerprint_sig: String::new(),
                 personality: Default::default(),
+                brain_profile: Default::default(),
             });
         }
         self.write_members()?;

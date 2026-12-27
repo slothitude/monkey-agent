@@ -1,0 +1,38 @@
+[
+  {
+    "id": "e-c3522a77f2fe1c7b-608ec79c-2a77",
+    "member_id": "m-c312bf4472cdf926-608e9b78-bf44",
+    "kind": "alpine-oci",
+    "state": "created",
+    "host": "pending",
+    "notes": "provisioned in Phase 3 (rootless OCI / WSL2)",
+    "created_at": "2026-12-27T18:45:34Z"
+  },
+  {
+    "id": "e-cb84e211a132869e-5c92d55c-e211",
+    "member_id": "m-cb457430327c2aa9-5c9294e8-7430",
+    "kind": "alpine-oci",
+    "state": "created",
+    "host": "pending",
+    "notes": "provisioned in Phase 3 (rootless OCI / WSL2)",
+    "created_at": "2026-12-27T18:45:34Z"
+  },
+  {
+    "id": "e-b0a8ac649a3107e7-a9f2bff0-ac64",
+    "member_id": "m-b16b27d9e19b58e5-a9f2aad8-27d9",
+    "kind": "alpine-oci",
+    "state": "created",
+    "host": "pending",
+    "notes": "provisioned in Phase 3 (rootless OCI / WSL2)",
+    "created_at": "2026-12-27T18:45:40Z"
+  },
+  {
+    "id": "e-b09b3313a2167c2f-aa3d5bf0-3313",
+    "member_id": "m-b0dbb554143b86a0-aa3d4a5c-b554",
+    "kind": "alpine-oci",
+    "state": "created",
+    "host": "pending",
+    "notes": "provisioned in Phase 3 (rootless OCI / WSL2)",
+    "created_at": "2026-12-27T18:45:40Z"
+  }
+]

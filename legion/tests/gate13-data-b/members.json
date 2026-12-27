@@ -1,0 +1,92 @@
+[
+  {
+    "id": "m-e9bd7c533e49aaf4-dde01804-7c53",
+    "name": "agent-messenger",
+    "description": "LEGION Control Centre messaging",
+    "member_type": "service",
+    "harness_id": "h-e8b09f2a63307cb7-dddfc9e4-9f2a",
+    "model": "",
+    "environment_id": "",
+    "capabilities": [
+      "communication"
+    ],
+    "endpoints": [],
+    "presence_self": "registered",
+    "admin_status": "",
+    "credential": "10f787ff34931c972995ec63aa7dbd085342649eeaeb29338a36de52b1890992",
+    "auth_identity": "",
+    "created_at": "2026-12-27T18:45:36Z",
+    "last_heartbeat": 0.0,
+    "parent_id": "",
+    "fingerprint_sig": "",
+    "personality": {},
+    "brain_profile": {
+      "primary": "",
+      "alternatives": [],
+      "mode": "one_shot",
+      "interface": "",
+      "fallback": "stop"
+    }
+  },
+  {
+    "id": "m-ea3a739c08eff224-dde05044-739c",
+    "name": "big-llm",
+    "description": "big-llm web-brain gateway (7 lanes)",
+    "member_type": "remote",
+    "harness_id": "h-e8b09f2a63307cb7-dddfc9e4-9f2a",
+    "model": "",
+    "environment_id": "",
+    "capabilities": [
+      "model-inference",
+      "communication"
+    ],
+    "endpoints": [],
+    "presence_self": "registered",
+    "admin_status": "",
+    "credential": "81c612bfb98f440215fd5a6190cef46798a15c4529eb02ee98396b29bec8f177",
+    "auth_identity": "",
+    "created_at": "2026-12-27T18:45:36Z",
+    "last_heartbeat": 0.0,
+    "parent_id": "",
+    "fingerprint_sig": "",
+    "personality": {},
+    "brain_profile": {
+      "primary": "",
+      "alternatives": [],
+      "mode": "one_shot",
+      "interface": "",
+      "fallback": "stop"
+    }
+  },
+  {
+    "id": "m-e93c7ec323e5e496-dde00350-7ec3",
+    "name": "monkey",
+    "description": "The Monkey coding agent (minion-rs + tkinter GUI)",
+    "member_type": "native",
+    "harness_id": "h-e8b09f2a63307cb7-dddfc9e4-9f2a",
+    "model": "",
+    "environment_id": "",
+    "capabilities": [
+      "coding",
+      "file-processing",
+      "system-administration"
+    ],
+    "endpoints": [],
+    "presence_self": "registered",
+    "admin_status": "",
+    "credential": "c44f365dafc0557d30a542fadbf738050fef89272bd19370e68e9e1a584eee04",
+    "auth_identity": "",
+    "created_at": "2026-12-27T18:45:36Z",
+    "last_heartbeat": 0.0,
+    "parent_id": "",
+    "fingerprint_sig": "",
+    "personality": {},
+    "brain_profile": {
+      "primary": "",
+      "alternatives": [],
+      "mode": "one_shot",
+      "interface": "",
+      "fallback": "stop"
+    }
+  }
+]

@@ -112,13 +112,32 @@ python docintel\e2e_test.py                # full endpoint sweep
 
 ## Honest boundaries (this host, 2026-12-27)
 
-- Vision verification lane: **unavailable** — every llama-swap vision
-  candidate rejects images (`qwen35-4b`/`qwen35-vision`/`minicpm5` need
-  mmproj; `glm-ocr` backend fork/exec fails; `omni-look` context lacks
-  logits; `d1-omni` is a decision model). Decisions are `unverified`, the
-  probe trace names every error. Fixing any one backend (e.g. a mmproj for
-  qwen35) flips the lane on with zero code change.
+**UPDATE 2026-12-28 — the vision lane is LIVE:** `qwen35-vision` carries the
+mmproj on llama-swap and answers images in ~5 s; it now LEADS the canon
+order (`verify.py` CANON_CANDIDATES) and reads were verified end to end
+(gate15: avg score 1.0 on most hard cases). The notes below remain as the
+record of what was down when.
+
+**UPDATE 2026-12-28 — handwriting & poor-quality scans are MEASURED
+(gate15, 5/5):** script-font handwriting (Segoe Script, Lucida
+Handwriting) reads **3/3 with verified score 1.0** — even rotated 6°,
+shadowed, blurred, JPEG'd. Low-res JPEG mush (35% quality, 45% scale),
+glare + 9° skew, coffee stains, and 55% faded ink all yield their needles
+(scores 0.8–1.0). The one honest miss: a physically **crumpled** sheet —
+garbled extraction (#4923 vs #4821), vision score 0.3, decision honestly
+`unverified`. The quality gate flags most photo-conditions `re-shoot-needed`
+(advisory; `force:true` reads proceed and the record carries both the
+warning and the result).
+
+- Vision verification lane (2026-12-27 record): **was unavailable** — every
+  llama-swap vision candidate rejected images (`qwen35-4b`/`qwen35-vision`/
+  `minicpm5` need mmproj; `glm-ocr` backend fork/exec fails; `omni-look`
+  context lacks logits; `d1-omni` is a decision model). Decisions were
+  `unverified`, the probe trace named every error. Fixed by the live
+  mmproj on `qwen35-vision` — zero code change, as predicted.
 - `nomic-embed` (`/v1/embeddings`) backend is down → vector search degrades
   to lexical+graph hybrid (still RRF-fused, honestly labelled).
 - Analyst uses `lfm3-omni` (the `lfm3` backend shares the broken fork/exec).
 - Jev lane not configured (`DOCINTEL_JEV_URL` unset) — on-demand by design.
+- Handwriting: tested against script fonts, not human cursive on paper —
+  real-world samples remain the final word (feed the scanner real paper).

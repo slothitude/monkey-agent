@@ -680,6 +680,14 @@ const views = {
         <div class="cand">identity — <span class="mono">${esc(m.id)}</span> ${m.description ? "· " + esc(m.description) : ""}</div>
         ${m.parent_id ? `<div class="cand">lineage — child of <span class="mono">${esc(m.parent_id)}</span>${m.fingerprint_sig ? ` · fingerprint <span class="mono" title="${esc(m.fingerprint_sig)}">${esc(String(m.fingerprint_sig).slice(0, 12))}…</span>` : ""}</div>` : ""}
         <div class="cand">brain — model <span class="mono">${esc(m.model || "—")}</span> under harness ${esc(m.harness_name || m.harness_id || "—")}</div>
+        <div class="cand">brain profile — ${bpSummary(m)}
+          <span class="row-actions" style="display:inline-flex;margin-left:6px">
+            <button class="btn ghost" style="padding:2px 8px" onclick="brainEdit('${esc(m.id)}')">edit</button>
+            <button class="btn ghost" style="padding:2px 8px" onclick="brainCatalogue('${esc(m.id)}')">catalogue</button>
+          </span>
+        </div>
+        <div id="brainbox_${esc(m.id)}" style="display:none;margin:6px 0 2px"></div>
+        <div class="cred" id="bcat_${esc(m.id)}"></div>
         <div class="cand">presence — ${pres(m.presence)} · endpoints <span class="mono">${esc((m.endpoints||[]).join(", ") || "—")}</span></div>
         <div class="cand">capabilities — ${pills(m.capabilities) || '<span class="pill">none listed</span>'}</div>
         <div class="cand">current assignments — ${now.map(t => `${esc(t.title)} ${stChip(t.status)}`).join(" · ") || "carrying nothing right now"}</div>
@@ -1085,6 +1093,75 @@ async function importFingerprint() {
     </div>`;
   refresh();
 }
+
+// ---------------- brain profiles (Master Spec §12) -------------------------
+// A model is not a member; a model is a resource a member may use. The
+// profile is personal state: changing the model never changes the member's
+// identity. The catalogue is a VIEW of the EXTERNAL big-llm gateway — it
+// routes model requests; it never grants execution authority.
+function bpSummary(m) {
+  const bp = (m && m.brain_profile) || {};
+  const alts = Array.isArray(bp.alternatives) ? bp.alternatives : [];
+  if (bp.primary && String(bp.primary).trim()) {
+    return `<span class="mono">${esc(bp.primary)}</span> · ${esc(bp.mode || "one_shot")} · fallback ${esc(bp.fallback || "stop")}`
+      + (alts.length ? ` · alts ${alts.map(a => `<span class="pill">${esc(a)}</span>`).join("")}` : "");
+  }
+  return '<span style="color:var(--faint)">no profile — designation only</span>';
+}
+function brainEdit(id) {
+  const box = document.getElementById("brainbox_" + id);
+  if (!box) return;
+  if (box.style.display === "block") { box.style.display = "none"; return; }
+  const m = state.people.find(x => x.id === id) || {};
+  const bp = m.brain_profile || {};
+  box.innerHTML = `
+    <form onsubmit="return false">
+      <label>Primary model<input id="bpPrimary_${esc(id)}" value="${esc(bp.primary || "")}" placeholder="lfm3-omni-2b"></label>
+      <label>Alternatives (comma-sep)<input id="bpAlt_${esc(id)}" value="${esc((bp.alternatives || []).join(", "))}" placeholder="qwen35-vision, minicpm5"></label>
+      <label>Mode<select id="bpMode_${esc(id)}">${["one_shot", "agent", "vision"].map(x => `<option ${x === (bp.mode || "one_shot") ? "selected" : ""}>${x}</option>`).join("")}</select></label>
+      <label>Fallback<select id="bpFall_${esc(id)}">${["stop", "next", "loop"].map(x => `<option ${x === (bp.fallback || "stop") ? "selected" : ""}>${x}</option>`).join("")}</select></label>
+      <label>Interface (empty = auto)<input id="bpIface_${esc(id)}" value="${esc(bp.interface || "")}" placeholder="auto"></label>
+      <button class="btn" onclick="brainSave('${esc(id)}')">Save profile</button>
+      <span class="mono">changing the model never changes the member's identity</span>
+    </form>
+    <div class="err" id="bpErr_${esc(id)}"></div>`;
+  box.style.display = "block";
+}
+async function brainSave(id) {
+  const g = s => document.getElementById(s);
+  const body = {
+    alternatives: String((g("bpAlt_" + id) || {}).value || "").split(",").map(s => s.trim()).filter(Boolean),
+    mode: (g("bpMode_" + id) || {}).value || "one_shot",
+    fallback: (g("bpFall_" + id) || {}).value || "stop",
+    interface: String((g("bpIface_" + id) || {}).value || "").trim(),
+  };
+  const primary = String((g("bpPrimary_" + id) || {}).value || "").trim();
+  if (primary) body.primary = primary; // empty input leaves the stored primary (an empty primary is never written)
+  const r = await api("PUT", `/v1/brain/${id}`, body, true);
+  if (!r.ok) { note("#bpErr_" + id, errOf(r)); return; }
+  note("#bpErr_" + id, "brain profile saved ✓ — identity untouched", true);
+  refresh();
+}
+async function brainCatalogue(id) {
+  const box = document.getElementById("bcat_" + id);
+  if (!box) return;
+  box.style.display = "block";
+  box.textContent = "fetching the external brain catalogue…";
+  const r = await api("GET", "/v1/bigllm/models", undefined, true);
+  if (!r.ok) {
+    // 503/502 surface verbatim inline (esc'd) — hidden or down, never faked
+    box.innerHTML = `✗ ${esc(errOf(r))}`
+      + ((r.data && r.data.hint) ? `<div class="cand">${esc(r.data.hint)}</div>` : "")
+      + `<div class="cand">the gateway routes model requests; it never grants execution authority</div>`;
+    return;
+  }
+  const models = Array.isArray(r.data.models) ? r.data.models : [];
+  const rows = models.map(x => `<div>• ${esc(typeof x === "string" ? x : (x.id || JSON.stringify(x)))}</div>`).join("")
+    || '<div>• (the gateway listed no models)</div>';
+  box.innerHTML = `<div>external brain catalogue — ${esc(r.data.gateway || "big-llm")} · ${models.length} model(s)</div>${rows}`
+    + `<div class="cand">the gateway routes model requests; it never grants execution authority</div>`;
+}
+
 async function suspend(id) { try { await api("POST", `/v1/members/${id}/suspend`, {}); refresh(); } catch (e) { alert(degradeMsg(e)); } }
 async function revive(id) { try { await api("POST", `/v1/members/${id}/revive`, {}); refresh(); } catch (e) { alert(degradeMsg(e)); } }
 async function hb(id) { try { await api("POST", `/v1/members/${id}/heartbeat`, { presence: "online" }); refresh(); } catch (e) { alert(degradeMsg(e)); } }

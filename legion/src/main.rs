@@ -197,7 +197,8 @@ fn respond_json<T: serde::Serialize>(stream: &mut TcpStream, status: usize, v: &
     let s = match status {
         200 => "200 OK", 201 => "201 Created", 400 => "400 Bad Request",
         401 => "401 Unauthorized", 403 => "403 Forbidden", 404 => "404 Not Found",
-        409 => "409 Conflict", 502 => "502 Bad Gateway", _ => "500 Internal Server Error",
+        409 => "409 Conflict", 502 => "502 Bad Gateway", 503 => "503 Service Unavailable",
+        _ => "500 Internal Server Error",
     };
     respond(stream, s, "application/json; charset=utf-8", body.as_bytes());
 }
@@ -458,6 +459,104 @@ fn http_get_manifest(url: &str) -> std::result::Result<Value, String> {
     serde_json::from_slice(&body).map_err(|e| format!("manifest is not valid JSON: {e}"))
 }
 
+/// GET <url>/v1/models with an optional Bearer token and a hard 10 s
+/// timeout — the honest big-llm catalogue proxy (Master Spec §12: the
+/// gateway routes model requests; it never grants execution authority).
+/// Returns the model list on HTTP 200; ANY other outcome (resolve, connect,
+/// timeout, non-200, chunked answer, bad JSON, no model list) is an Err
+/// carrying the honest reason. Same documented limits as http_get_manifest:
+/// plain HTTP, no TLS, no redirects, no chunked transfer-encoding. NO
+/// caching happens here or anywhere else — every call is a fresh fetch.
+fn bigllm_get_models(url: &str, token: &str) -> std::result::Result<Vec<Value>, String> {
+    use std::net::ToSocketAddrs;
+    let rest = url.trim_end_matches('/')
+        .strip_prefix("http://")
+        .ok_or("LEGION_BIGLLM_URL must be http://host:port")?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    if authority.is_empty() { return Err("url has no host".into()); }
+    // (bare IPv6 literals are out of scope — rsplit_once(':') would split them)
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| "bad port in url")?),
+        None => (authority, 80u16),
+    };
+    let addrs: Vec<_> = (host, port).to_socket_addrs()
+        .map_err(|e| format!("resolve {host} failed: {e}"))?.collect();
+    let mut sock = None;
+    let mut last_err = "no addresses resolved".to_string();
+    for a in &addrs {
+        match TcpStream::connect_timeout(a, Duration::from_secs(10)) {
+            Ok(s) => { sock = Some(s); break; }
+            Err(e) => last_err = format!("connect {a} failed: {e}"),
+        }
+    }
+    let mut stream = sock.ok_or(last_err)?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let auth = if token.is_empty() { String::new() }
+        else { format!("Authorization: Bearer {token}\r\n") };
+    let req = format!(
+        "GET {path}/v1/models HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: legion-core/0.1 bigllm-catalogue\r\nAccept: application/json\r\n{auth}Connection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).map_err(|e| format!("send failed: {e}"))?;
+    let _ = stream.flush();
+
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| format!("stream: {e}"))?);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).map_err(|e| format!("read failed: {e}"))?;
+    let code: u16 = status_line.split_whitespace().nth(1)
+        .and_then(|c| c.parse().ok()).ok_or("malformed HTTP status line")?;
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+    loop {
+        let mut h = String::new();
+        reader.read_line(&mut h).map_err(|e| format!("read failed: {e}"))?;
+        let h = h.trim();
+        if h.is_empty() { break; }
+        if let Some((k, v)) = h.split_once(':') {
+            let k = k.trim().to_lowercase();
+            let v = v.trim().to_string();
+            if k == "content-length" { content_length = v.parse().ok(); }
+            if k == "transfer-encoding" && v.to_lowercase().contains("chunked") { chunked = true; }
+        }
+    }
+    if chunked {
+        return Err("gateway answered with chunked transfer-encoding — unsupported by the stdlib proxy client".into());
+    }
+    let mut body: Vec<u8> = Vec::new();
+    match content_length {
+        Some(len) => {
+            while body.len() < len {
+                let mut chunk = [0u8; 8192];
+                let n = reader.read(&mut chunk).map_err(|e| format!("body read failed: {e}"))?;
+                if n == 0 { break; }
+                body.extend_from_slice(&chunk[..n]);
+            }
+            if body.len() < len {
+                return Err("connection closed before the full catalogue body arrived".into());
+            }
+            body.truncate(len);
+        }
+        None => { reader.read_to_end(&mut body).map_err(|e| format!("body read failed: {e}"))?; }
+    }
+    if code != 200 {
+        return Err(format!("HTTP {code}"));
+    }
+    let v: Value = serde_json::from_slice(&body)
+        .map_err(|e| format!("gateway answer is not valid JSON: {e}"))?;
+    let arr = match &v {
+        Value::Array(a) => a.clone(),
+        Value::Object(o) => match (o.get("data"), o.get("models")) {
+            (Some(Value::Array(a)), _) => a.clone(),
+            (_, Some(Value::Array(a))) => a.clone(),
+            _ => return Err("gateway answer carried no model list (expected data[] or models[])".into()),
+        },
+        _ => return Err("gateway answer is not a JSON model list".into()),
+    };
+    Ok(arr)
+}
+
 // ------------------------------------------------- contract-delegate kernel
 //
 // THE ONE DELEGATION PATH: both the HTTP route (POST /v1/contracts/{id}/
@@ -688,6 +787,9 @@ fn handle_api(
                 parent_id: String::new(),
                 fingerprint_sig: String::new(),
                 personality: Default::default(),
+                // Brain profile (§12): born empty — a model is a resource the
+                // member may use, never part of its identity
+                brain_profile: Default::default(),
             };
             let id = member.id.clone();
             st.members.insert(id.clone(), member);
@@ -1046,6 +1148,165 @@ fn handle_api(
                 "children": children, "fingerprint_sig": m.fingerprint_sig,
             }));
         }
+        // ---- brain profiles (Master Spec §12) --------------------------------
+        // A model is not a member; a model is a resource a member may use.
+        // The profile is member-owned configuration; reading it is allowed
+        // for the admin, the member itself or its owning harness
+        // (controls_member — the same gate the fingerprint export uses).
+        ("GET", "members", id, "brain") => {
+            let st = shared.store.lock().unwrap();
+            if !controls_member(&st, &principal, id) {
+                err_json(stream, 403, "not your member");
+                return Ok(());
+            }
+            let Some(m) = st.members.get(id) else {
+                err_json(stream, 404, "no such member");
+                return Ok(());
+            };
+            let is_brain = executive_find_brain_id(&st).as_deref() == Some(id);
+            let brain_source = if is_brain {
+                "designation"
+            } else if !m.brain_profile.primary.is_empty() {
+                "profile-primary"
+            } else {
+                "none"
+            };
+            respond_json(stream, 200, &json!({
+                "member_id": m.id, "member_name": m.name,
+                "brain_profile": m.brain_profile,
+                "designation": {
+                    "is_brain": is_brain,
+                    "brain_source": brain_source,
+                },
+                "note": "designation is collective; the profile personal — a model is a resource the member may use",
+            }));
+        }
+        ("PUT", "brain", id, "") => {
+            if !admin {
+                err_json(stream, 403, "admin only — the brain profile is admin-governed resource configuration");
+                return Ok(());
+            }
+            // Validation first, naming the exact bad field; nothing is
+            // applied unless the whole body validates.
+            let mut new_primary: Option<String> = None;
+            let mut new_alternatives: Option<Vec<String>> = None;
+            let mut new_mode: Option<String> = None;
+            let mut new_interface: Option<String> = None;
+            let mut new_fallback: Option<String> = None;
+            if let Some(v) = body_v.get("primary") {
+                match v.as_str().map(|s| s.trim().to_string()) {
+                    Some(s) if !s.is_empty() => new_primary = Some(s),
+                    _ => {
+                        err_json(stream, 400, "primary must be a non-empty string (an empty primary is the never-set default, not a value a PUT may write)");
+                        return Ok(());
+                    }
+                }
+            }
+            if let Some(v) = body_v.get("alternatives") {
+                let Some(arr) = v.as_array() else {
+                    err_json(stream, 400, "alternatives must be an array of non-empty strings");
+                    return Ok(());
+                };
+                let mut alts = Vec::new();
+                for a in arr {
+                    match a.as_str().map(|s| s.trim().to_string()) {
+                        Some(s) if !s.is_empty() => alts.push(s),
+                        _ => {
+                            err_json(stream, 400, "alternatives must be non-empty strings");
+                            return Ok(());
+                        }
+                    }
+                }
+                new_alternatives = Some(alts);
+            }
+            if let Some(v) = body_v.get("mode") {
+                match v.as_str() {
+                    Some(s) if store::BRAIN_MODES.contains(&s) => new_mode = Some(s.to_string()),
+                    _ => {
+                        err_json(stream, 400, &format!(
+                            "mode must be one_shot|agent|vision (got '{}')",
+                            v.as_str().unwrap_or("")));
+                        return Ok(());
+                    }
+                }
+            }
+            if let Some(v) = body_v.get("interface") {
+                match v.as_str() {
+                    Some(s) => new_interface = Some(s.to_string()),
+                    None => {
+                        err_json(stream, 400, "interface must be a string (\"\" = auto)");
+                        return Ok(());
+                    }
+                }
+            }
+            if let Some(v) = body_v.get("fallback") {
+                match v.as_str() {
+                    Some(s) if store::BRAIN_FALLBACKS.contains(&s) => new_fallback = Some(s.to_string()),
+                    _ => {
+                        err_json(stream, 400, &format!(
+                            "fallback must be stop|next|loop (got '{}')",
+                            v.as_str().unwrap_or("")));
+                        return Ok(());
+                    }
+                }
+            }
+            let mut st = shared.store.lock().unwrap();
+            let Some(m) = st.members.get_mut(id) else {
+                err_json(stream, 404, "no such member");
+                return Ok(());
+            };
+            if let Some(p) = new_primary { m.brain_profile.primary = p; }
+            if let Some(a) = new_alternatives { m.brain_profile.alternatives = a; }
+            if let Some(mo) = new_mode { m.brain_profile.mode = mo; }
+            if let Some(i) = new_interface { m.brain_profile.interface = i; }
+            if let Some(f) = new_fallback { m.brain_profile.fallback = f; }
+            let (name, profile_after) = (m.name.clone(), m.brain_profile.clone());
+            st.write_members()?;
+            st.audit("brain-profile-set", &format!(
+                "brain profile set for {name} ({id}): primary '{}' · {} alternative(s) · mode {} · interface '{}' · fallback {} — the model is a resource; identity untouched",
+                profile_after.primary, profile_after.alternatives.len(),
+                profile_after.mode, profile_after.interface, profile_after.fallback))?;
+            drop(st);
+            shared.bump();
+            respond_json(stream, 200, &json!({
+                "ok": true, "member_id": id, "brain_profile": profile_after,
+                "note": "a model is a resource a member may use — the member's identity is untouched",
+            }));
+        }
+        // ---- big-llm gateway (Master Spec §12) -------------------------------
+        // Big-LLM is an EXTERNAL gateway: integrated, never absorbed. The
+        // catalogue is a VIEW fetched fresh on every call — no caching, no
+        // merging into members. Unconfigured is honest (hidden, not faked);
+        // unreachable is honest (down, not fake-empty).
+        ("GET", "bigllm", "models", "") => {
+            let url = std::env::var("LEGION_BIGLLM_URL").ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let Some(url) = url else {
+                respond_json(stream, 503, &json!({
+                    "ok": false,
+                    "error": "big-llm gateway not configured (LEGION_BIGLLM_URL) — the external brain catalogue is hidden, not faked",
+                }));
+                return Ok(());
+            };
+            let token = std::env::var("LEGION_BIGLLM_TOKEN").ok().unwrap_or_default();
+            match bigllm_get_models(&url, &token) {
+                Ok(models) => {
+                    let count = models.len();
+                    respond_json(stream, 200, &json!({
+                        "ok": true, "models": models, "gateway": "big-llm", "count": count,
+                        "note": "the gateway routes model requests; it never grants execution authority",
+                    }));
+                }
+                Err(e) => {
+                    respond_json(stream, 502, &json!({
+                        "ok": false,
+                        "error": format!("big-llm gateway unreachable: {e}"),
+                        "hint": "the external brain service is down — models are a resource, availability is not authority",
+                    }));
+                }
+            }
+        }
         ("POST", "members", "import", "") => {
             if !admin {
                 err_json(stream, 403, "admin only — fingerprint import is an administrative act");
@@ -1228,6 +1489,10 @@ fn handle_api(
                     parent_id: monkey_id.clone(),
                     fingerprint_sig: got_sig.clone(),
                     personality: blue_personality.clone(),
+                    // the brain profile is personal state, not part of the
+                    // portable blueprint (fingerprint v1 format is frozen) —
+                    // a clone is born with the honest empty default
+                    brain_profile: Default::default(),
                 };
                 st.members.insert(new_mid.clone(), member);
                 // PERMISSION BOUNDARY: the clone starts with ZERO permission
@@ -2281,6 +2546,23 @@ fn handle_api(
             shared.bump();
             respond_json(stream, 200, &json!({ "ok": true, "status": new_status }));
         }
+        // ---- evidence chain head (8.5): the one-chain status ------------------
+        ("GET", "evidence", "head", "") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            let st = shared.store.lock().unwrap();
+            respond_json(stream, 200, &json!({
+                "ok": true,
+                "verified": st.evidence_tamper.is_none(),
+                "seq": st.evidence_seq,
+                "head": st.evidence_head,
+                "tamper": st.evidence_tamper,
+                "legacy_pre_chain": st.evidence_legacy,
+                "law": "hash = sha256(prev|seq|ts|kind|detail) over every audited action; tamper is named and never silently healed"
+            }));
+        }
         // ---- approvals (5.4): admin queue over approval.request mail ----------
         ("GET", "approvals", "", "") => {
             if !admin {
@@ -2949,12 +3231,29 @@ fn extract_json_object(text: &str) -> Option<Value> {
 /// The executive brain: the member carrying the "executive" capability.
 /// HashMap iteration order is random, so candidates are ordered by
 /// created_at then id — "first member" stays deterministic across ticks.
+///
+/// LAW (Master Spec §12): designation is collective; the profile personal,
+/// and never overrides the collective. The brain profile feeds this finder
+/// as a TIE-BREAKER only: the primary order stays oldest-executive-first
+/// (created_at, then id — unchanged), and profile.primary non-empty is the
+/// FINAL tie-break consulted after both. A member's personal model
+/// preference can therefore never reorder the collective's designation —
+/// the gate (gate13) proves a profile on the losing side of an exact
+/// created_at tie leaves the pick untouched.
 fn executive_find_brain_id(st: &Store) -> Option<String> {
     let mut cands: Vec<&Member> = st.members.values()
         .filter(|m| m.admin_status != "revoked"
             && m.capabilities.iter().any(|c| c == "executive"))
         .collect();
-    cands.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+    cands.sort_by(|a, b| {
+        a.created_at.cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+            // final tie-break: profile.primary non-empty sorts first (false
+            // < true) — consulted only after created_at AND id, so it can
+            // disambiguate an exact tie but never overturn the primary order
+            .then_with(|| a.brain_profile.primary.is_empty()
+                .cmp(&b.brain_profile.primary.is_empty()))
+    });
     cands.first().map(|m| m.id.clone())
 }
 
@@ -4166,6 +4465,26 @@ fn main() -> Result<()> {
     }
     let mut store = Store::load(&data)?;
     store.seed_if_empty()?;
+    // 8.5: the evidence chain announces its state on every boot
+    match &store.evidence_tamper {
+        Some(t) => println!(
+            "[evidence] TAMPER DETECTED: {} — the chain continues from the last good record ({})",
+            t,
+            if store.evidence_seq > 0 {
+                format!("seq {} head {}…", store.evidence_seq, &store.evidence_head[..8])
+            } else {
+                "no good records".into()
+            }),
+        None => println!(
+            "[evidence] chain verified: {} records{} · head {}…",
+            store.evidence_seq,
+            if store.evidence_legacy > 0 {
+                format!(" (+{} legacy pre-chain)", store.evidence_legacy)
+            } else {
+                String::new()
+            },
+            &store.evidence_head[..store.evidence_head.len().min(8)]),
+    }
     // collective bus (Phase 2): optional — the directory runs fine without it
     let (bus, bus_rx): (Option<Arc<Bus>>, Option<std::sync::mpsc::Receiver<(String, String)>>) =
         match nats_url.as_ref() {
