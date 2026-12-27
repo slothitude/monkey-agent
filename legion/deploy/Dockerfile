@@ -20,13 +20,10 @@ RUN cargo build --release
 
 FROM debian:bookworm-slim AS runtime
 COPY --from=build /src/target/release/legion-core /usr/local/bin/legion-core
-# Admin token: override at run time (-e LEGION_TOKEN=...) or mount a token
-# file and pass --nats-token/--token-file flags via a custom command.
-ENV LEGION_TOKEN=monkey-army
+# Admin token: REQUIRED at run time (-e LEGION_TOKEN=...). No default on
+# purpose — a collective without an explicit admin token should not start.
 # Bus: supply -e LEGION_BUS_URL / -e LEGION_BUS_TOKEN at run time. No bus
 # vars → the container serves bus-less on the mailspool alone.
-ENV LEGION_BUS_URL=""
-ENV LEGION_BUS_TOKEN=""
 # All node state (harnesses, members, mail, knowledge) lives here — mount a
 # volume or the collective gets amnesia on restart.
 VOLUME /data
