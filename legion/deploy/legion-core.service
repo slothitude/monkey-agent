@@ -1,0 +1,45 @@
+# LEGION Core — systemd unit for Linux hosts.
+#
+# Install:
+#   sudo cp deploy/legion-core.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now legion-core
+#
+# Admin token: NOT inlined here. Put it in /etc/legion/token (chmod 600,
+# owned by legion) — the node reads it via LEGION_TOKEN_FILE:
+#   sudo install -d -o legion -g legion /etc/legion /var/lib/legion
+#   sudo install -m 600 -o legion -g legion /dev/null /etc/legion/token
+#   sudo nano /etc/legion/token          # paste the admin token, save
+#
+# Bus token: NOT inlined here either. Put the bus args in /etc/legion/bus.env:
+#   echo 'LEGION_CORE_BUS_ARGS="--nats nats://<bus-host>:<port> --nats-token <tok>"' | sudo tee /etc/legion/bus.env
+#   sudo chmod 600 /etc/legion/bus.env
+# (omit bus.env to run bus-less — the node serves on the mailspool alone)
+#
+# Binary: cross-compiled on the host (or built in Docker), then installed:
+#   sudo install -m 755 target/release/legion-core /opt/legion/legion-core
+
+[Unit]
+Description=LEGION Core — Universal AI Collective node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=legion
+Group=legion
+EnvironmentFile=-/etc/legion/bus.env
+ExecStart=/opt/legion/legion-core --port 8601 --data /var/lib/legion $LEGION_CORE_BUS_ARGS
+Environment=LEGION_TOKEN_FILE=/etc/legion/token
+Restart=on-failure
+RestartSec=3
+
+# hardening basics
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/legion
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

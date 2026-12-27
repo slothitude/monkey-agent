@@ -1,0 +1,12 @@
+{
+  "active": "LEGION collective",
+  "providers": [
+    {
+      "name": "LEGION collective",
+      "kind": "openai",
+      "base_url": "http://127.0.0.1:8601/v1",
+      "api_key": "monkey-army",
+      "model": "lmstudio-lfm3-omni-2b"
+    }
+  ]
+}

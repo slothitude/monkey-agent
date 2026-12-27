@@ -1,0 +1,30 @@
+# Monkey GUI in a container — watch it in your browser via VNC/noVNC.
+#
+#   docker build -t monkey .          # engine image (base)
+#   docker build -f Dockerfile.gui -t monkey-gui .
+#   docker run --rm -p 6080:6080 -v monkey_data:/data -v C:\proj:/work monkey-gui
+#   open http://localhost:6080/vnc.html
+#
+# The image starts a virtual X display (Xvfb), runs the tkinter GUI on it,
+# and streams the display over web VNC. The engine is spawned locally inside
+# the container, so chat works fully self-contained.
+
+FROM monkey AS base
+
+RUN apk add --no-cache \
+        python3 py3-tkinter \
+        xvfb x11vnc novnc websockify \
+        font-dejavu
+
+COPY gui/ /app/gui/
+COPY assets/ /app/assets/
+COPY docker/gui-entrypoint.sh /app/gui-entrypoint.sh
+RUN chmod +x /app/gui-entrypoint.sh
+
+ENV MINION_ENGINE=/usr/local/bin/minion-rs \
+    MINION_HOME=/data \
+    HOME=/data
+
+WORKDIR /app
+EXPOSE 6080 5901
+ENTRYPOINT ["/app/gui-entrypoint.sh"]

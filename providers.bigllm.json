@@ -1,0 +1,54 @@
+{
+  "active": "big-llm gpt",
+  "providers": [
+    {
+      "name": "big-llm gpt",
+      "kind": "anthropic",
+      "base_url": "http://127.0.0.1:8582",
+      "api_key": "loopback-open",
+      "model": "gpt"
+    },
+    {
+      "name": "big-llm claude",
+      "kind": "anthropic",
+      "base_url": "http://127.0.0.1:8582",
+      "api_key": "loopback-open",
+      "model": "claude"
+    },
+    {
+      "name": "big-llm deepseek",
+      "kind": "anthropic",
+      "base_url": "http://127.0.0.1:8582",
+      "api_key": "loopback-open",
+      "model": "deepseek"
+    },
+    {
+      "name": "big-llm gemini",
+      "kind": "anthropic",
+      "base_url": "http://127.0.0.1:8582",
+      "api_key": "loopback-open",
+      "model": "gemini"
+    },
+    {
+      "name": "big-llm grok",
+      "kind": "anthropic",
+      "base_url": "http://127.0.0.1:8582",
+      "api_key": "loopback-open",
+      "model": "grok"
+    },
+    {
+      "name": "big-llm mistral",
+      "kind": "anthropic",
+      "base_url": "http://127.0.0.1:8582",
+      "api_key": "loopback-open",
+      "model": "mistral"
+    },
+    {
+      "name": "big-llm huggingchat",
+      "kind": "anthropic",
+      "base_url": "http://127.0.0.1:8582",
+      "api_key": "loopback-open",
+      "model": "huggingchat"
+    }
+  ]
+}

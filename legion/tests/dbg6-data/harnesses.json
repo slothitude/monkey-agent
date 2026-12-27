@@ -1,0 +1,22 @@
+[
+  {
+    "id": "h-9890c475e336e48d-65f1c698-c475",
+    "name": "dbg-h6",
+    "host": "",
+    "endpoint": "",
+    "status": "active",
+    "credential": "cred-98d05a6a4bf11761-65f1b694-5a6a",
+    "last_heartbeat": 1798355134.132114,
+    "created_at": "2026-12-27T07:05:34Z"
+  },
+  {
+    "id": "h-5a87c3e53e50151-1ce19afc-7c3e",
+    "name": "house-node-01",
+    "host": "rog (windows 11)",
+    "endpoint": "stdio://",
+    "status": "active",
+    "credential": "cred-5e8ec379899c0e5-1ce1d2d8-ec37",
+    "last_heartbeat": 1798355124.3163946,
+    "created_at": "2026-12-27T07:05:24Z"
+  }
+]

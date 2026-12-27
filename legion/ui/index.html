@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" href="/emblem_64.png">
+<title>LEGION — Control Centre</title>
+<style>
+  :root{
+    --bg:#17191a; --panel:#1f2223; --panel2:#26292b; --line:#2e3234;
+    --text:#d7dbdd; --dim:#8a9296; --faint:#5c6468;
+    --em:#34d399; --em-dim:#1f8f66; --em-ink:#0b3d2c;
+    --amber:#e5b567; --red:#e57373; --blue:#6ea8fe; --violet:#b08cff;
+  }
+  *{box-sizing:border-box; margin:0; padding:0}
+  body{background:var(--bg); color:var(--text);
+       font:13px/1.45 "Segoe UI",system-ui,sans-serif; height:100vh; display:flex; flex-direction:column}
+  header{display:flex; align-items:center; gap:14px; padding:10px 18px;
+         background:var(--panel); border-bottom:1px solid var(--line)}
+  .mark{width:30px; height:30px}
+  .wordmark{font-size:17px; font-weight:700; letter-spacing:4px; color:var(--em)}
+  .tagline{color:var(--faint); font-size:11px; font-style:italic}
+  .spacer{flex:1}
+  .live{display:flex; align-items:center; gap:7px; color:var(--dim); font-size:11px}
+  .dot{width:8px; height:8px; border-radius:50%; background:var(--em);
+       box-shadow:0 0 6px var(--em)}
+  .dot.off{background:var(--red); box-shadow:none}
+  main{flex:1; display:flex; min-height:0}
+  nav{width:172px; background:var(--panel); border-right:1px solid var(--line);
+      padding:14px 0; display:flex; flex-direction:column; gap:2px}
+  nav .navtitle{font-size:10px; letter-spacing:2px; color:var(--faint); padding:4px 18px 8px}
+  nav button{all:unset; padding:8px 18px; cursor:pointer; color:var(--dim); font-size:13px;
+             border-left:3px solid transparent}
+  nav button:hover{color:var(--text); background:var(--panel2)}
+  nav button.on{color:var(--em); border-left-color:var(--em); background:var(--panel2)}
+  .view{flex:1; overflow:auto; padding:20px 22px; min-width:0}
+  h2{font-size:15px; font-weight:600; margin-bottom:14px; color:var(--text)}
+  h2 small{color:var(--faint); font-weight:400; margin-left:8px; font-size:12px}
+  /* stat tiles */
+  .tiles{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:20px}
+  .tile{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px}
+  .tile .n{font-size:26px; font-weight:700; color:var(--em)}
+  .tile .l{font-size:10px; letter-spacing:1.5px; color:var(--dim); margin-top:4px; text-transform:uppercase}
+  table{width:100%; border-collapse:collapse; background:var(--panel);
+        border:1px solid var(--line); border-radius:10px; overflow:hidden}
+  th{font-size:10px; letter-spacing:1.2px; text-transform:uppercase; color:var(--dim);
+     text-align:left; padding:9px 12px; background:var(--panel2); border-bottom:1px solid var(--line)}
+  td{padding:9px 12px; border-bottom:1px solid var(--line); vertical-align:top; color:var(--text)}
+  tr:last-child td{border-bottom:none}
+  .pill{display:inline-block; padding:2px 9px; border-radius:9px; font-size:11px;
+        background:var(--panel2); color:var(--dim); margin:1px 2px 1px 0}
+  .pill.cap{color:var(--em)}
+  .pill.online{color:var(--em); background:var(--em-ink)}
+  .pill.busy{color:var(--amber); background:#3a2f1c}
+  .pill.offline,.pill.registered{color:var(--dim)}
+  .pill.suspended,.pill.revoked,.pill.failed{color:var(--red); background:#3a2222}
+  .pill.provisioning,.pill.idle{color:var(--blue); background:#1d2a3d}
+  .pill.acl{font-size:10px}
+  .pill.acl-collective{color:var(--faint)}
+  .pill.acl-private{color:var(--amber); background:#3a2f1c}
+  .pill.acl-project{color:var(--blue); background:#1d2a3d}
+  .pill.pending{color:var(--em); background:var(--em-ink)}
+  .pill.pending.hot{animation:apPulse 1.6s ease-in-out infinite}
+  @keyframes apPulse{0%,100%{box-shadow:0 0 0 rgba(52,211,153,0)}50%{box-shadow:0 0 9px 2px rgba(52,211,153,.5)}}
+  .cand{font-size:11px; color:var(--dim); margin-top:3px}
+  .cdot{display:inline-block; width:7px; height:7px; border-radius:50%; margin-left:6px;
+        vertical-align:middle; background:var(--faint)}
+  .cdot.av{background:var(--em); box-shadow:0 0 5px var(--em)}
+  .btn:disabled{opacity:.45; cursor:default}
+  .mono{font-family:ui-monospace,Consolas,monospace; font-size:11px; color:var(--dim)}
+  form{display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 18px; align-items:flex-end}
+  label{display:flex; flex-direction:column; gap:3px; font-size:10px;
+        letter-spacing:1px; text-transform:uppercase; color:var(--dim)}
+  input,select{background:var(--panel2); border:1px solid var(--line); color:var(--text);
+               border-radius:7px; padding:7px 9px; font-size:12px; min-width:130px}
+  input:focus,select:focus{outline:1px solid var(--em-dim)}
+  .btn{background:var(--em-dim); color:#eafff5; border:none; border-radius:7px;
+       padding:8px 14px; cursor:pointer; font-size:12px; font-weight:600}
+  .btn:hover{background:var(--em)}
+  .btn.ghost{background:transparent; border:1px solid var(--line); color:var(--dim)}
+  .btn.ghost:hover{color:var(--text); border-color:var(--faint)}
+  .btn.danger{background:#5c2626}
+  .btn.danger:hover{background:var(--red); color:#1d0c0c}
+  .row-actions{display:flex; gap:5px; flex-wrap:wrap}
+  .empty{color:var(--faint); padding:22px; text-align:center; font-style:italic}
+  .feed{background:var(--panel); border:1px solid var(--line); border-radius:10px;
+        max-height:420px; overflow:auto}
+  .feed .ev{padding:7px 14px; border-bottom:1px solid var(--line); display:flex; gap:10px}
+  .feed .ev:last-child{border-bottom:none}
+  .feed .k{color:var(--em); min-width:110px; font-size:11px; text-transform:uppercase; letter-spacing:1px}
+  .feed .t{color:var(--faint); font-size:11px; min-width:130px}
+  .cred{margin:10px 0; padding:10px 14px; background:var(--em-ink); border:1px solid var(--em-dim);
+        border-radius:8px; color:#c9ffe8; display:none; font-family:ui-monospace,monospace; font-size:12px}
+  .search{background:var(--panel2); border:1px solid var(--line); color:var(--text);
+          border-radius:7px; padding:7px 10px; width:240px; font-size:12px}
+  .err{color:var(--red); font-size:12px; margin-top:6px; min-height:15px}
+  footer{padding:6px 18px; color:var(--faint); font-size:10px; background:var(--panel);
+         border-top:1px solid var(--line); display:flex; justify-content:space-between}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<header>
+  <img class="mark" src="/emblem_96.png" alt="LEGION emblem">
+  <div>
+    <div class="wordmark">LEGION</div>
+    <div class="tagline">universal ai collective — made by monkeys 🐒</div>
+  </div>
+  <div class="spacer"></div>
+  <div class="live"><span class="dot" id="liveDot"></span><span id="liveTxt">system online</span></div>
+</header>
+<main>
+  <nav id="nav">
+    <div class="navtitle">CONTROL CENTRE</div>
+    <button data-v="dashboard" class="on">Dashboard</button>
+    <button data-v="directory">Directory</button>
+    <button data-v="harnesses">Harnesses</button>
+    <button data-v="environments">Environments</button>
+    <button data-v="tasks">Collective · Tasks</button>
+    <button data-v="knowledge">Collective Knowledge</button>
+    <button data-v="messages">Communications</button>
+    <button data-v="approvals">Approvals</button>
+    <button data-v="permissions">Permissions</button>
+    <button data-v="activity">Activity</button>
+    <button data-v="settings">Settings</button>
+  </nav>
+  <div class="view" id="view"></div>
+</main>
+<footer>
+  <span>LEGION phase 1 · single node · transports: mailspool (NATS planned)</span>
+  <span class="mono" id="nodeInfo"></span>
+</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const view = $("#view");
+const state = { view: "dashboard", token: localStorage.getItem("legion_token") || "", cand: {}, apBusy: new Set() };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c]));
+const presClass = p => ({online:"online",busy:"busy",idle:"idle",offline:"offline",
+  registered:"registered",provisioning:"provisioning",suspended:"suspended",
+  revoked:"revoked",failed:"failed",available:"online"}[p]||"registered");
+
+async function api(method, path, body, raw) {
+  const opt = { method, headers: { "Content-Type": "application/json" } };
+  if (state.token) opt.headers["Authorization"] = "Bearer " + state.token;
+  if (body !== undefined) opt.body = JSON.stringify(body);
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok && !raw) throw new Error(j.error || r.status);
+  return { ok: r.ok, status: r.status, data: j };
+}
+function note(sel, msg, ok) { const e = $(sel); if (e) { e.textContent = msg || ""; e.style.color = ok ? "var(--em)" : "var(--red)"; } }
+
+function pills(list, cls) {
+  return (list || []).map(c => `<span class="pill ${cls||"cap"}">${esc(c)}</span>`).join("");
+}
+function pres(p) { return `<span class="pill ${presClass(p)}">${esc(p)}</span>`; }
+function acl(access) {
+  const a = String(access || "collective");
+  if (a === "private") return '<span class="pill acl acl-private" title="access: private">private</span>';
+  if (a.startsWith("project:")) return `<span class="pill acl acl-project" title="access: ${esc(a)}">${esc(a)}</span>`;
+  return `<span class="pill acl acl-collective" title="access: ${esc(a)}">${esc(a)}</span>`;
+}
+
+// ---------------- views ----------------
+const views = {
+  async dashboard() {
+    const { data: s } = await api("GET", "/v1/stats");
+    $("#nodeInfo").textContent = `members ${s.members} · online ${s.online} · open tasks ${s.tasks_open}`;
+    const bd = Object.entries(s.presence_breakdown || {})
+      .map(([k, v]) => `<span class="pill ${presClass(k)}">${esc(k)} × ${v}</span>`).join(" ") || '<span class="pill">quiet</span>';
+    view.innerHTML = `
+      <h2>Collective overview <small>live via SSE</small></h2>
+      <div class="tiles">
+        <div class="tile"><div class="n">${s.members}</div><div class="l">Members</div></div>
+        <div class="tile"><div class="n">${s.online}</div><div class="l">Available</div></div>
+        <div class="tile"><div class="n">${s.harnesses}</div><div class="l">Harnesses</div></div>
+        <div class="tile"><div class="n">${s.environments}</div><div class="l">Environments</div></div>
+        <div class="tile"><div class="n">${s.tasks_open}</div><div class="l">Open tasks</div></div>
+        <div class="tile"><div class="n">${s.messages}</div><div class="l">Messages</div></div>
+      </div>
+      <h2>Presence breakdown</h2>
+      <div style="margin-bottom:18px">${bd}</div>
+      <h2>Recent events</h2>
+      <div class="feed">${(s.activity_tail || []).map(e =>
+        `<div class="ev"><span class="t">${esc(e.ts)}</span><span class="k">${esc(e.kind)}</span><span>${esc(e.detail)}</span></div>`).join("") || '<div class="empty">no events yet</div>'}</div>`;
+  },
+
+  async directory() {
+    const q = $("#dq")?.value || "";
+    const cap = $("#dcap")?.value || "";
+    const { data } = await api("GET", `/v1/discovery?name=${encodeURIComponent(q)}&capability=${encodeURIComponent(cap)}`);
+    const { data: h } = await api("GET", "/v1/harnesses");
+    view.innerHTML = `
+      <h2>Directory <small>the universal phone book</small></h2>
+      <form onsubmit="return false">
+        <input class="search" id="dq" placeholder="search members…" value="${esc(q)}">
+        <input class="search" id="dcap" placeholder="capability filter" value="${esc(cap)}">
+        <button class="btn ghost" onclick="views.directory()">Search</button>
+      </form>
+      <table><tr><th>Presence</th><th>Name</th><th>Type</th><th>Harness</th><th>Model</th><th>Capabilities</th><th>Endpoints</th><th></th></tr>
+      ${(data.items || []).map(m => `<tr>
+        <td>${pres(m.presence)}</td>
+        <td><b>${esc(m.name)}</b><div class="mono">${esc(m.id)}</div><div class="mono" style="color:var(--faint)">${esc(m.description)}</div></td>
+        <td><span class="pill">${esc(m.member_type)}</span></td>
+        <td>${esc(m.harness_name || m.harness_id)}</td>
+        <td class="mono">${esc(m.model || "—")}</td>
+        <td>${pills(m.capabilities)}</td>
+        <td class="mono">${(m.endpoints||[]).map(esc).join("<br>") || "—"}</td>
+        <td><div class="row-actions">
+          <button class="btn ghost" onclick="hb('${m.id}')">hb</button>
+          ${m.admin_status ? `<button class="btn" onclick="revive('${m.id}')">revive</button>`
+                           : `<button class="btn danger" onclick="suspend('${m.id}')">suspend</button>`}
+        </div></td></tr>`).join("") || '<tr><td colspan="8" class="empty">no members match</td></tr>'}
+      </table>
+      <div class="cred" id="credBox"></div>
+      <h2 style="margin-top:22px">Assimilate a member</h2>
+      <form onsubmit="return false">
+        <label>Name<input id="mName"></label>
+        <label>Type<select id="mType"><option>native</option><option>external</option><option>remote</option><option>service</option></select></label>
+        <label>Harness<select id="mHarness">${(h.items||[]).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
+        <label>Model (replaceable)<input id="mModel"></label>
+        <label>Capabilities<input id="mCaps" placeholder="coding, research"></label>
+        <label>Description<input id="mDesc"></label>
+        <button class="btn" onclick="assimilate()">Register</button>
+      </form>
+      <div class="err" id="dirErr"></div>`;
+    $("#dq").onchange = () => views.directory();
+    $("#dcap").onchange = () => views.directory();
+  },
+
+  async harnesses() {
+    const { data } = await api("GET", "/v1/harnesses");
+    view.innerHTML = `
+      <h2>Harnesses <small>the AI users — identity &amp; authority</small></h2>
+      <table><tr><th>Online</th><th>Name</th><th>Host</th><th>Endpoint</th><th>Status</th><th>Members</th><th>Last heartbeat</th></tr>
+      ${(data.items || []).map(h => `<tr>
+        <td>${pres(h.online ? "online" : "offline")}</td>
+        <td><b>${esc(h.name)}</b><div class="mono">${esc(h.id)}</div></td>
+        <td>${esc(h.host || "—")}</td><td class="mono">${esc(h.endpoint || "—")}</td>
+        <td><span class="pill">${esc(h.status)}</span></td>
+        <td>${h.members}</td><td class="mono">${h.online ? "just now" : esc(new Date((h.last_heartbeat||0)*1000).toLocaleString() || "—")}</td>
+      </tr>`).join("") || '<tr><td colspan="7" class="empty">none</td></tr>'}</table>
+      <div class="cred" id="credBox"></div>
+      <h2 style="margin-top:22px">Register harness</h2>
+      <form onsubmit="return false">
+        <label>Name<input id="hName"></label>
+        <label>Host<input id="hHost"></label>
+        <label>Endpoint<input id="hEnd" placeholder="stdio:// or nats://…"></label>
+        <button class="btn" onclick="registerHarness()">Register</button>
+      </form>
+      <div class="err" id="hErr"></div>`;
+  },
+
+  async environments() {
+    const { data } = await api("GET", "/v1/environments");
+    const states = ["created","provisioning","running","stopped","suspended","destroyed"];
+    view.innerHTML = `
+      <h2>Environments <small>one AI, one Alpine — data model now, OCI in Phase 3</small></h2>
+      <table><tr><th>Member</th><th>Kind</th><th>State</th><th>Host</th><th>Created</th><th>Notes</th><th></th></tr>
+      ${(data.items || []).map(e => `<tr>
+        <td><b>${esc(e.member_name || e.member_id)}</b></td>
+        <td class="mono">${esc(e.kind)}</td>
+        <td><span class="pill ${presClass(e.state)}">${esc(e.state)}</span></td>
+        <td class="mono">${esc(e.host)}</td>
+        <td class="mono">${esc(e.created_at)}</td>
+        <td class="mono">${esc(e.notes)}</td>
+        <td><select onchange="envState('${e.id}', this.value)">
+          ${states.map(s => `<option ${s===e.state?"selected":""}>${s}</option>`).join("")}
+        </select></td></tr>`).join("") || '<tr><td colspan="7" class="empty">no environments yet</td></tr>'}</table>
+      <div class="err" id="eErr"></div>`;
+  },
+
+  async tasks() {
+    const { data } = await api("GET", "/v1/tasks");
+    const { data: d } = await api("GET", "/v1/discovery");
+    const opts = (d.items || []).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+    view.innerHTML = `
+      <h2>Collective tasks <small>delegation without surrendering identity</small></h2>
+      <table><tr><th>Status</th><th>Task</th><th>Capability</th><th>Requester</th><th>Assignee</th><th>Result</th><th></th></tr>
+      ${(data.items || []).map(t => {
+        const reqN = (d.items||[]).find(m=>m.id===t.requester_id)?.name || t.requester_id;
+        const asgN = (d.items||[]).find(m=>m.id===t.assignee_id)?.name || t.assignee_id;
+        return `<tr>
+        <td><span class="pill ${presClass(t.status==="open"?"idle":t.status==="completed"?"online":t.status==="failed"?"failed":"provisioning")}">${esc(t.status)}</span></td>
+        <td><b>${esc(t.title)}</b><div class="mono" style="color:var(--faint)">${esc(t.description)}</div>
+            ${(state.cand[t.id] || []).map(c => `<div class="cand">suggested: <b>${esc(c.name)}</b><span class="cdot ${c.available ? "av" : ""}" title="${esc((c.capabilities || []).join(", "))}"></span></div>`).join("")}
+            <div class="mono">${(t.history||[]).map(h=>esc(h.event)).join(" → ")}</div></td>
+        <td>${pills(t.capability_required ? [t.capability_required] : [])}</td>
+        <td>${esc(reqN)}</td><td>${esc(asgN || "—")}</td>
+        <td class="mono">${esc(t.result)}</td>
+        <td><div class="row-actions">
+          ${t.status === "open" ? `<select id="asg_${t.id}">${opts}</select><button class="btn" onclick="task('${t.id}','assign')">assign</button>` : ""}
+          ${t.status === "assigned" ? `<button class="btn ghost" onclick="task('${t.id}','progress')">progress</button>` : ""}
+          ${["assigned","in_progress"].includes(t.status) ? `<button class="btn" onclick="task('${t.id}','complete')">complete</button>` : ""}
+          ${["assigned","in_progress","open"].includes(t.status) ? `<button class="btn danger" onclick="task('${t.id}','fail')">fail</button>` : ""}
+        </div></td></tr>`; }).join("") || '<tr><td colspan="7" class="empty">no tasks</td></tr>'}</table>
+      <h2 style="margin-top:22px">Create task</h2>
+      <form onsubmit="return false">
+        <label>Title<input id="tTitle"></label>
+        <label>Capability needed<input id="tCap" placeholder="coding"></label>
+        <label>Requester<select id="tReq">${opts}</select></label>
+        <label>Description<input id="tDesc"></label>
+        <button class="btn" onclick="createTask()">Create</button>
+      </form>
+      <div class="err" id="tErr"></div>`;
+  },
+
+  async knowledge() {
+    const q = $("#kq")?.value || "";
+    const { data } = await api("GET", `/v1/knowledge?q=${encodeURIComponent(q)}`);
+    const { data: d } = await api("GET", "/v1/discovery");
+    const opts = (d.items || []).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+    const statusPill = s => `<span class="pill ${s === "active" ? "online" : s === "challenged" ? "busy" : ""}">${esc(s)}</span>`;
+    view.innerHTML = `
+      <h2>Collective Knowledge Fabric <small>provenance mandatory · claims never silently merged</small></h2>
+      <form onsubmit="return false">
+        <input class="search" id="kq" placeholder="search the fabric…" value="${esc(q)}">
+        <button class="btn ghost" onclick="views.knowledge()">Search</button>
+      </form>
+      <table><tr><th>Status</th><th>Title / content</th><th>Kind</th><th>Contributed by</th><th>Provenance</th><th>Conf.</th><th>Verifications</th><th></th></tr>
+      ${(data.items || []).map(k => `<tr>
+        <td>${statusPill(k.status)} ${acl(k.access)}${k.supersedes ? `<div class="mono">↑ supersedes ${esc(k.supersedes)}</div>` : ""}</td>
+        <td><b>${esc(k.title)}</b><div class="mono" style="color:var(--faint)">${esc(k.content.slice(0, 140))}</div>
+            ${pills(k.tags)}</td>
+        <td><span class="pill">${esc(k.kind)}</span></td>
+        <td>${esc(k.contributed_by_name || k.contributed_by)}</td>
+        <td class="mono">${esc(k.source)}</td>
+        <td>${Math.round((k.confidence || 0) * 100)}%</td>
+        <td class="mono">${(k.verifications || []).map(v => esc(v.verdict)).join(", ") || "—"}</td>
+        <td><div class="row-actions">
+          <button class="btn ghost" onclick="know('${k.id}','verify')">verify</button>
+          <button class="btn danger" onclick="know('${k.id}','challenge')">challenge</button>
+        </div></td></tr>`).join("") || '<tr><td colspan="8" class="empty">the fabric is empty — contribute below</td></tr>'}</table>
+      <h2 style="margin-top:22px">Contribute</h2>
+      <form onsubmit="return false">
+        <label>Title<input id="kTitle"></label>
+        <label>Kind<select id="kKind">${["fact","decision","research","code","conversation","experience"].map(k=>`<option>${k}</option>`).join("")}</select></label>
+        <label>Contributed by<select id="kBy">${opts}</select></label>
+        <label>Provenance (source)<input id="kSource" placeholder="member:… chat log / url / task:t-…"></label>
+        <label>Confidence<input id="kConf" type="number" min="0" max="1" step="0.1" value="0.5"></label>
+        <label>Tags<input id="kTags" placeholder="rust, infra"></label>
+        <label>Content<input id="kContent"></label>
+        <label>Supersedes (optional)<input id="kSup"></label>
+        <button class="btn" onclick="contribute()">Contribute</button>
+      </form>
+      <div class="err" id="kErr"></div>`;
+    $("#kq").onchange = () => views.knowledge();
+  },
+
+  async messages() {
+    const { data } = await api("GET", "/v1/messages/recent");
+    const { data: d } = await api("GET", "/v1/discovery");
+    let groups = [];
+    try {
+      const g = await api("GET", "/v1/groups", undefined, true);
+      if (g.ok) groups = Array.isArray(g.data) ? g.data : (g.data.items || []);
+    } catch { }
+    const opts = (d.items || []).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+    const gOpts = groups.map(g => `<option value="group:${esc(g.id)}">${esc(g.name || g.id)}</option>`).join("");
+    const nameOf = id => {
+      if (typeof id === "string" && id.startsWith("group:")) {
+        const g = groups.find(x => "group:" + x.id === id);
+        if (g) return g.name || id;
+      }
+      return (d.items||[]).find(m=>m.id===id)?.name || id;
+    };
+    view.innerHTML = `
+      <h2>Communications <small>universal envelope · default-deny delivery</small></h2>
+      <table><tr><th>Status</th><th>Type</th><th>From</th><th>To</th><th>Preview</th><th>When</th></tr>
+      ${(data.items || []).map(m => `<tr>
+        <td><span class="pill ${m.status==="delivered"?"online":""}">${esc(m.status)}</span></td>
+        <td class="mono">${esc(m.type)}</td><td>${esc(nameOf(m.from))}</td><td>${esc(nameOf(m.to))}</td>
+        <td class="mono">${esc(JSON.stringify(m.payload).slice(0,90))}</td>
+        <td class="mono">${esc(m.timestamp)}</td></tr>`).join("") || '<tr><td colspan="6" class="empty">no messages</td></tr>'}</table>
+      <h2 style="margin-top:22px">Send (admin may send on behalf — audited)</h2>
+      <form onsubmit="return false">
+        <label>From<select id="msgFrom">${opts}</select></label>
+        <label>To<select id="msgTo">${opts}${gOpts ? `<optgroup label="groups">${gOpts}</optgroup>` : ""}</select></label>
+        <label>Type<select id="msgType">${["member.hello","member.query","member.response","task.request","task.completed","knowledge.offer","approval.request"].map(t=>`<option>${t}</option>`).join("")}</select></label>
+        <label>Payload (JSON)<input id="msgPayload" placeholder='{"text":"hello"}'></label>
+        <button class="btn" onclick="sendMessage()">Send</button>
+      </form>
+      <div class="err" id="msgErr"></div>`;
+  },
+
+  async approvals() {
+    let items = [], authErr = false, gone = false;
+    try {
+      const r = await api("GET", "/v1/approvals", undefined, true);
+      if (r.ok) items = Array.isArray(r.data) ? r.data : (r.data.items || []);
+      else if (r.status === 401 || r.status === 403) authErr = true;
+      else gone = true;
+    } catch { gone = true; }
+    if (authErr || gone) {
+      view.innerHTML = `<h2>Approvals <small>requests needing an admin yes/no</small></h2>
+        <div class="empty">${authErr ? "approvals need the admin token" : "approvals queue not available on this node yet"}</div>`;
+      return;
+    }
+    const pend = items.filter(a => a.status === "pending");
+    const dec = items.filter(a => a.status !== "pending");
+    const stPill = s => s === "approved" ? '<span class="pill online">approved</span>'
+                     : s === "denied" ? '<span class="pill failed">denied</span>'
+                     : `<span class="pill">${esc(s)}</span>`;
+    const dis = id => state.apBusy.has(id) ? "disabled" : "";
+    view.innerHTML = `
+      <h2>Approvals <small>requests needing an admin yes/no</small><span class="pill ${pend.length ? "pending hot" : "pending"}" style="margin-left:8px">${pend.length} pending</span></h2>
+      <table><tr><th>Status</th><th>From</th><th>Subject / detail</th><th>Created</th><th></th></tr>
+      ${pend.map(a => `<tr>
+        <td><span class="pill busy">pending</span></td>
+        <td><b>${esc(a.from)}</b></td>
+        <td><b>${esc(a.subject)}</b><div class="mono" style="color:var(--faint)">${esc(a.detail)}</div></td>
+        <td class="mono">${esc(a.created_at)}</td>
+        <td><div class="row-actions">
+          <button class="btn" id="apok_${esc(a.id)}" ${dis(a.id)} onclick="decideApproval('${a.id}','approved')">Approve</button>
+          <button class="btn danger" id="apno_${esc(a.id)}" ${dis(a.id)} onclick="decideApproval('${a.id}','denied')">Deny</button>
+        </div><div class="err" id="aperr_${esc(a.id)}"></div></td></tr>`).join("")}
+      ${dec.map(a => `<tr>
+        <td>${stPill(a.status)}</td>
+        <td><b>${esc(a.from)}</b></td>
+        <td><b>${esc(a.subject)}</b><div class="mono" style="color:var(--faint)">${esc(a.detail)}</div></td>
+        <td class="mono">${esc(a.created_at)}</td>
+        <td class="mono" style="color:var(--faint)">by ${esc(a.decided_by)} · ${esc(a.decided_at)}</td></tr>`).join("")}
+      ${!pend.length && !dec.length ? '<tr><td colspan="5" class="empty">nothing awaiting approval</td></tr>' : ""}
+      </table>`;
+  },
+
+  async permissions() {
+    const { data } = await api("GET", "/v1/permissions");
+    const { data: d } = await api("GET", "/v1/discovery");
+    const opts = (d.items || []).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+    view.innerHTML = `
+      <h2>Permissions <small>default deny — discovery ≠ permission</small></h2>
+      <table><tr><th>From</th><th>To</th><th>Action</th><th>Allow</th><th></th></tr>
+      ${(data.items || []).map(r => `<tr>
+        <td>${esc(r.from_name)}</td><td>${esc(r.to_name)}</td>
+        <td><span class="pill">${esc(r.action)}</span></td>
+        <td>${r.allow ? "✓" : "✗"}</td>
+        <td><button class="btn danger" onclick="delPerm('${r.id}')">revoke</button></td></tr>`).join("")
+        || '<tr><td colspan="5" class="empty">no grants — members cannot message each other</td></tr>'}</table>
+      <h2 style="margin-top:22px">Grant</h2>
+      <form onsubmit="return false">
+        <label>From<select id="pFrom"><option value="*">anyone</option>${opts}</select></label>
+        <label>To<select id="pTo"><option value="*">anyone</option>${opts}</select></label>
+        <label>Action<select id="pAct"><option>message</option><option>task</option><option>discover</option></select></label>
+        <button class="btn" onclick="grant()">Grant</button>
+      </form>
+      <div class="err" id="pErr"></div>`;
+  },
+
+  async activity() {
+    const { data } = await api("GET", "/v1/activity");
+    view.innerHTML = `
+      <h2>Activity <small>append-only audit</small></h2>
+      <div class="feed">${(data.items || []).map(e =>
+        `<div class="ev"><span class="t">${esc(e.ts)}</span><span class="k">${esc(e.kind)}</span><span>${esc(e.detail)}</span></div>`).join("")
+        || '<div class="empty">quiet</div>'}</div>`;
+  },
+
+  async settings() {
+    view.innerHTML = `
+      <h2>Settings</h2>
+      <table>
+        <tr><th>Admin token</th><td><input id="tokIn" type="password" value="${esc(state.token)}" placeholder="paste admin token (LEGION_TOKEN or --token)">
+        <button class="btn" onclick="saveToken()">save</button>
+        <span class="mono"> stored in localStorage only</span></td></tr>
+        <tr><th>Transports</th><td>mailspool (active) · NATS Core <span class="pill">Phase 2</span> · JetStream <span class="pill">optional</span></td></tr>
+        <tr><th>Storage</th><td class="mono">atomic JSON files + audit.jsonl (SQLite in Phase 7)</td></tr>
+        <tr><th>Environments</th><td>Alpine/OCI data model <span class="pill">Phase 3 provisions</span></td></tr>
+        <tr><th>Federation</th><td><span class="pill">deferred</span> first two-member LEGION, then node federation</td></tr>
+        <tr><th>Made by</th><td>🐒 monkeys — phase 1, single node</td></tr>
+      </table>`;
+  }
+};
+
+// ---------------- actions ----------------
+async function assimilate() {
+  try {
+    const caps = $("#mCaps").value.split(",").map(s => s.trim()).filter(Boolean);
+    const { data } = await api("POST", "/v1/members/register", {
+      name: $("#mName").value, member_type: $("#mType").value,
+      harness_id: $("#mHarness").value, model: $("#mModel").value,
+      description: $("#mDesc").value, capabilities: caps,
+    });
+    const box = $("#credBox");
+    box.style.display = "block";
+    box.textContent = "credential (once!): " + data.credential;
+    note("#dirErr", "assimilated ✓", true);
+    refresh();
+  } catch (e) { note("#dirErr", e.message); }
+}
+async function registerHarness() {
+  try {
+    const { data } = await api("POST", "/v1/harnesses",
+      { name: $("#hName").value, host: $("#hHost").value, endpoint: $("#hEnd").value });
+    const box = $("#credBox");
+    box.style.display = "block";
+    box.textContent = "harness credential (once!): " + data.credential;
+    refresh();
+  } catch (e) { note("#hErr", e.message); }
+}
+async function suspend(id) { try { await api("POST", `/v1/members/${id}/suspend`, {}); refresh(); } catch (e) { alert(e.message); } }
+async function revive(id) { try { await api("POST", `/v1/members/${id}/revive`, {}); refresh(); } catch (e) { alert(e.message); } }
+async function hb(id) { try { await api("POST", `/v1/members/${id}/heartbeat`, { presence: "online" }); refresh(); } catch (e) { alert(e.message); } }
+async function envState(id, s) { try { await api("POST", `/v1/environments/${id}/state`, { state: s }); refresh(); } catch (e) { alert(e.message); } }
+async function createTask() {
+  try {
+    const { data } = await api("POST", "/v1/tasks", { title: $("#tTitle").value, capability_required: $("#tCap").value,
+      requester_id: $("#tReq").value, description: $("#tDesc").value });
+    const cands = data && Array.isArray(data.candidates) ? data.candidates : [];
+    if (cands.length && data.id) state.cand[data.id] = cands;
+    const sug = cands.length && !data.id ? " · suggested: " + cands.map(c => c.name).join(", ") : "";
+    note("#tErr", "task created ✓" + sug, true); refresh();
+  } catch (e) { note("#tErr", e.message); }
+}
+async function task(id, action) {
+  try {
+    const body = {};
+    if (action === "assign") body.member_id = $(`#asg_${id}`).value;
+    if (action === "complete") body.result = prompt("result?") || "";
+    if (action === "fail") body.reason = prompt("why fail?") || "";
+    await api("POST", `/v1/tasks/${id}/${action}`, body);
+    refresh();
+  } catch (e) { alert(e.message); }
+}
+async function sendMessage() {
+  try {
+    let payload = {};
+    try { payload = JSON.parse($("#msgPayload").value || "{}"); } catch { }
+    await api("POST", "/v1/messages", { from: $("#msgFrom").value, to: $("#msgTo").value,
+      type: $("#msgType").value, payload });
+    note("#msgErr", "accepted ✓", true); refresh();
+  } catch (e) { note("#msgErr", e.message); }
+}
+async function grant() {
+  try {
+    await api("POST", "/v1/permissions", { from: $("#pFrom").value, to: $("#pTo").value, action: $("#pAct").value });
+    refresh();
+  } catch (e) { note("#pErr", e.message); }
+}
+async function delPerm(id) { try { await api("DELETE", `/v1/permissions/${id}`, {}); refresh(); } catch (e) { alert(e.message); } }
+async function decideApproval(id, decision) {
+  const btns = ["apok_" + id, "apno_" + id].map(x => document.getElementById(x));
+  btns.forEach(b => { if (b) b.disabled = true; });
+  state.apBusy.add(id);
+  try {
+    await api("POST", `/v1/approvals/${id}/decide`, { decision, note: "" });
+    state.apBusy.delete(id);
+    refresh();
+  } catch (e) {
+    state.apBusy.delete(id);
+    btns.forEach(b => { if (b) b.disabled = false; });
+    const el = document.getElementById("aperr_" + id);
+    if (el) el.textContent = e.message;
+  }
+}
+async function contribute() {
+  try {
+    const body = { title: $("#kTitle").value, content: $("#kContent").value,
+      kind: $("#kKind").value, contributed_by: $("#kBy").value,
+      source: $("#kSource").value, confidence: parseFloat($("#kConf").value) || 0.5,
+      tags: $("#kTags").value.split(",").map(s => s.trim()).filter(Boolean) };
+    if ($("#kSup").value.trim()) body.supersedes = $("#kSup").value.trim();
+    await api("POST", "/v1/knowledge", body);
+    note("#kErr", "contributed ✓", true); refresh();
+  } catch (e) { note("#kErr", e.message); }
+}
+async function know(id, action) {
+  try {
+    const note_ = prompt(action + " — note?") || "";
+    await api("POST", `/v1/knowledge/${id}/${action}`, { note: note_ });
+    refresh();
+  } catch (e) { alert(e.message); }
+}
+function saveToken() { state.token = $("#tokIn").value.trim(); localStorage.setItem("legion_token", state.token); settings(); }
+
+// ---------------- shell ----------------
+async function refresh() { try { await views[state.view](); } catch (e) {
+  view.innerHTML = `<div class="empty">${esc(e.message)}<br><span class="mono">set the admin token in Settings for admin views</span></div>`; } }
+document.querySelectorAll("#nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#nav button").forEach(x => x.classList.remove("on"));
+  b.classList.add("on");
+  state.view = b.dataset.v;
+  refresh();
+});
+const es = new EventSource("/v1/events");
+es.addEventListener("change", () => { $("#liveDot").classList.remove("off"); refresh(); });
+es.onerror = () => { $("#liveDot").classList.add("off"); $("#liveTxt").textContent = "reconnecting…"; };
+es.onopen = () => { $("#liveDot").classList.remove("off"); $("#liveTxt").textContent = "system online"; };
+refresh();
+setInterval(() => { if (state.view === "dashboard") refresh(); }, 8000);
+setInterval(() => { if (state.view === "approvals") refresh(); }, 10000);
+</script>
+</body>
+</html>

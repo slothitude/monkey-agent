@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>agent messenger — monkey in a speech bubble</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e18a5e"/>
+      <stop offset="1" stop-color="#b75836"/>
+    </linearGradient>
+  </defs>
+
+  <!-- badge (house style) -->
+  <rect x="14" y="14" width="484" height="484" rx="116" fill="url(#bg)"/>
+
+  <!-- big speech bubble (tail drawn first, same fill = seamless join) -->
+  <path d="M 150 350 Q 118 380 118 408 Q 156 388 196 366 Z" fill="#f7ecd7"/>
+  <rect x="92" y="118" width="328" height="248" rx="64" fill="#f7ecd7"/>
+
+  <!-- ears -->
+  <circle cx="178" cy="232" r="30" fill="#6b4a38"/>
+  <circle cx="334" cy="232" r="30" fill="#6b4a38"/>
+  <circle cx="178" cy="232" r="17" fill="#f0cfa3"/>
+  <circle cx="334" cy="232" r="17" fill="#f0cfa3"/>
+
+  <!-- head + face patch -->
+  <circle cx="256" cy="236" r="74" fill="#6b4a38"/>
+  <circle cx="216" cy="216" r="24" fill="#f0cfa3"/>
+  <circle cx="296" cy="216" r="24" fill="#f0cfa3"/>
+  <ellipse cx="256" cy="262" rx="58" ry="40" fill="#f0cfa3"/>
+
+  <!-- eyes -->
+  <ellipse cx="222" cy="220" rx="13" ry="15" fill="#ffffff"/>
+  <ellipse cx="290" cy="220" rx="13" ry="15" fill="#ffffff"/>
+  <circle cx="225" cy="223" r="7" fill="#322a24"/>
+  <circle cx="287" cy="223" r="7" fill="#322a24"/>
+  <circle cx="227.5" cy="219.5" r="2" fill="#ffffff"/>
+  <circle cx="289.5" cy="219.5" r="2" fill="#ffffff"/>
+
+  <!-- nose + smile -->
+  <ellipse cx="244" cy="258" rx="5" ry="7" fill="#5d4130" transform="rotate(-8 244 258)"/>
+  <ellipse cx="268" cy="258" rx="5" ry="7" fill="#5d4130" transform="rotate(8 268 258)"/>
+  <path d="M 222 280 Q 256 302 290 280" fill="none" stroke="#5d4130" stroke-width="7" stroke-linecap="round"/>
+
+  <!-- top hat, jauntily tilted, poking above the bubble -->
+  <g transform="rotate(-7 256 150)">
+    <rect x="196" y="92" width="120" height="76" rx="12" fill="#211e1b"/>
+    <rect x="208" y="102" width="20" height="58" rx="9" fill="#ffffff" opacity="0.08"/>
+    <rect x="196" y="148" width="120" height="18" rx="4" fill="#f3dfc0"/>
+    <ellipse cx="256" cy="166" rx="92" ry="16" fill="#171513"/>
+  </g>
+
+  <!-- reply bubble, typing -->
+  <path d="M 428 430 Q 444 440 448 456 Q 420 450 402 442 Z" fill="#211e1b"/>
+  <rect x="322" y="386" width="118" height="64" rx="26" fill="#211e1b"/>
+  <circle cx="352" cy="418" r="9" fill="#e18a5e"/>
+  <circle cx="380" cy="418" r="9" fill="#e18a5e"/>
+  <circle cx="408" cy="418" r="9" fill="#e18a5e"/>
+</svg>

@@ -1,0 +1,4 @@
+# keep the build context to the engine sources only
+*
+!minion-rs/
+minion-rs/target
