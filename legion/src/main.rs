@@ -1889,6 +1889,52 @@ fn handle_api(
             let count = items.len();
             respond_json(stream, 200, &json!({ "count": count, "items": items }));
         }
+        // ---- executive (Legion Executive v1) ----------------------------------
+        // The Executive is the component that keeps Legion continuously aware
+        // of itself. It has NO model of its own: it thinks THROUGH the
+        // collective by deliberating with its designated brain member.
+        ("GET", "executive", "state", "") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            let mut snap = executive_snapshot(shared, None);
+            let (chain_valid, ledger_len) = {
+                let st = shared.store.lock().unwrap();
+                let (recs, ok) = st.executive_ledger_load();
+                (ok, recs.len())
+            };
+            snap["ledger"] = json!({ "chain_valid": chain_valid, "records": ledger_len });
+            respond_json(stream, 200, &snap);
+        }
+        ("POST", "executive", "tick", "") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            match executive_tick(shared, &body_v, "http") {
+                Ok(out) => respond_json(stream, out.status, &out.body),
+                Err(e) => err_json(stream, 500, &format!("{e}")),
+            }
+        }
+        ("GET", "executive", "history", "") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            // the Executive's memory of its own thinking: the last 20
+            // deliberation knowledge items, newest first
+            let st = shared.store.lock().unwrap();
+            let mut items: Vec<&store::KnowledgeItem> = st.knowledge.values()
+                .filter(|k| k.kind == "deliberation").collect();
+            items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            items.truncate(20);
+            let items: Vec<Value> = items.into_iter().map(|k| json!(k)).collect();
+            let count = items.len();
+            let (chain_valid, ledger_len) = st.executive_ledger_load();
+            respond_json(stream, 200, &json!({ "count": count, "items": items,
+                "ledger": { "chain_valid": chain_valid, "records": ledger_len } }));
+        }
         // ---- misc -------------------------------------------------------------
         ("GET", "stats", "", "") => respond_json(stream, 200, &stats(shared)),
         (_, "activity", "", "") => {
@@ -1899,6 +1945,576 @@ fn handle_api(
         _ => err_json(stream, 404, "unknown /v1 route"),
     }
     Ok(())
+}
+
+// ------------------------------------------------------- executive (v1)
+//
+// Legion Executive v1 — the organ that keeps the collective continuously
+// aware of itself and drives the cognition loop:
+// PERCEIVE -> UNDERSTAND -> DELIBERATE -> ORGANISE -> ACT -> VERIFY -> LEARN.
+//
+// Governance first: every route here is admin-only, the continuous loop is
+// OFF by default (env LEGION_EXEC_TICK_SECS > 0 to enable), the Executive
+// has NO model of its own (it deliberates THROUGH a member carrying the
+// "executive" capability, reusing the chat shim's member.query mail path),
+// and its delegation power is bounded by the collective's own rules — an
+// assign the permission layer refuses is escalated to the human approval
+// queue instead of forced.
+
+/// Outcome of one executive tick: the HTTP status + body to answer with
+/// (the background loop only logs it). `ok` mirrors body.ok for the loop.
+struct TickOutcome {
+    ok: bool,
+    status: usize,
+    body: Value,
+}
+
+/// Parse a now_iso()-format stamp ("2026-12-27T11:53:12Z") to epoch minutes.
+/// Lenient by law: an unparseable timestamp returns None and NEVER marks a
+/// task stale.
+fn iso_minutes(iso: &str) -> Option<f64> {
+    chrono::DateTime::parse_from_rfc3339(iso).ok()
+        .map(|d| d.timestamp() as f64 / 60.0)
+}
+
+fn trunc(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// Tolerant decision parsing: the brain may wrap its JSON object in prose —
+/// take the first '{' through the last '}' and try to parse that span.
+fn extract_json_object(text: &str) -> Option<Value> {
+    let s = text.find('{')?;
+    let e = text.rfind('}')?;
+    if e < s {
+        return None;
+    }
+    serde_json::from_str(&text[s..=e]).ok()
+}
+
+/// The executive brain: the member carrying the "executive" capability.
+/// HashMap iteration order is random, so candidates are ordered by
+/// created_at then id — "first member" stays deterministic across ticks.
+fn executive_find_brain_id(st: &Store) -> Option<String> {
+    let mut cands: Vec<&Member> = st.members.values()
+        .filter(|m| m.admin_status != "revoked"
+            && m.capabilities.iter().any(|c| c == "executive"))
+        .collect();
+    cands.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+    cands.first().map(|m| m.id.clone())
+}
+
+/// PERCEIVE: the Executive's self-state snapshot — the same shape served by
+/// GET /v1/executive/state and fed to the brain on every tick. Stale law:
+/// an in_progress task is stale when its updated_at is older than 30 min;
+/// unparseable timestamps are never stale.
+fn executive_snapshot(shared: &Shared, brain_override: Option<&str>) -> Value {
+    let st = shared.store.lock().unwrap();
+    let brain_id: Option<String> = match brain_override {
+        Some(id) if st.members.contains_key(id) => Some(id.to_string()),
+        _ => executive_find_brain_id(&st),
+    };
+    let brain = brain_id.as_ref().and_then(|id| st.members.get(id))
+        .map(|m| json!({ "member_id": m.id, "name": m.name }));
+
+    // task counts over the six canonical statuses; anything else is not a
+    // bucket the Executive reasons about
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for t in st.tasks.values() {
+        *counts.entry(t.status.as_str()).or_insert(0) += 1;
+    }
+    let c = |s: &str| counts.get(s).copied().unwrap_or(0);
+
+    let now_min = now_ts() / 60.0;
+    let stale_cut = 30.0f64;
+
+    // unclaimed: open with nobody on them — oldest first, read as a queue
+    let mut open_rows: Vec<&store::Task> = st.tasks.values()
+        .filter(|t| t.status == "open" && t.assignee_id.is_empty()).collect();
+    open_rows.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    let unclaimed: Vec<Value> = open_rows.iter().map(|t| json!({
+        "id": t.id, "title": t.title, "capability_required": t.capability_required,
+    })).collect();
+
+    // stalled: in_progress with an update older than the 30-minute cut
+    let mut stalled_rows: Vec<(&store::Task, f64)> = st.tasks.values()
+        .filter_map(|t| {
+            if t.status != "in_progress" { return None; }
+            let up = iso_minutes(&t.updated_at)?;
+            let age = now_min - up;
+            if age > stale_cut { Some((t, age)) } else { None }
+        })
+        .collect();
+    stalled_rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let stalled: Vec<Value> = stalled_rows.iter().map(|(t, age)| json!({
+        "id": t.id, "title": t.title, "assignee": t.assignee_id,
+        "minutes_since_update": age.floor() as i64,
+    })).collect();
+    // stale_minutes: age of the stalest in_progress task (0 = nothing stale)
+    let stale_minutes =
+        stalled_rows.iter().map(|(_, a)| *a).fold(0.0f64, f64::max).floor() as i64;
+
+    // living members (revoked members are no longer part of the collective)
+    let mut members: Vec<&Member> = st.members.values()
+        .filter(|m| m.admin_status != "revoked").collect();
+    members.sort_by(|a, b| a.name.cmp(&b.name));
+    let members_v: Vec<Value> = members.iter().map(|m| json!({
+        "id": m.id, "name": m.name, "capabilities": m.capabilities,
+        "available": m.available(),
+    })).collect();
+
+    // uncertainties: what the collective does not know about itself
+    let mut uncertainties: Vec<String> = Vec::new();
+    if !open_rows.is_empty() {
+        uncertainties.push(format!("{} open tasks never assigned", open_rows.len()));
+    }
+    if !stalled_rows.is_empty() {
+        uncertainties.push(format!("{} tasks stalled >30m", stalled_rows.len()));
+    }
+    for t in &open_rows {
+        if t.capability_required.is_empty() {
+            uncertainties.push(format!(
+                "task {} ('{}') names no capability — the collective cannot know who could do it",
+                t.id, t.title));
+        } else if !members.iter().any(|m| m.capabilities.iter().any(|c| c == &t.capability_required)) {
+            uncertainties.push(format!(
+                "no member has capability '{}' needed by task {}", t.capability_required, t.id));
+        }
+    }
+    if brain.is_none() {
+        uncertainties.push("no executive brain member designated".into());
+    }
+
+    json!({
+        "ts": now_iso(),
+        "collective": {
+            "tasks": {
+                "open": c("open"), "assigned": c("assigned"),
+                "in_progress": c("in_progress"), "completed": c("completed"),
+                "failed": c("failed"), "cancelled": c("cancelled"),
+                "stale_minutes": stale_minutes,
+            },
+            "unclaimed": unclaimed,
+            "stalled": stalled,
+            "members": members_v,
+            "approvals_pending": st.approvals.values()
+                .filter(|a| a.status == "pending").count(),
+            "knowledge_items": st.knowledge.len(),
+            "federated_nodes": st.federated.len(),
+            "federated_members": st.federated.iter().map(|n| n.members.len())
+                .sum::<usize>(),
+            "uncertainties": uncertainties,
+        },
+        "brain": brain,
+    })
+}
+
+/// One full deliberation-organ beat. Returns the protocol outcome (status +
+/// body); Err is an internal failure (io/serde) the caller maps to a 500.
+/// `trigger` is "http" or "loop" — recorded in metadata + audit only.
+///
+/// The Executive does not think for itself: PERCEIVE builds the snapshot,
+/// DELIBERATE mails it to the brain member over the exact member.query path
+/// the chat shim uses and awaits the correlated member.response, then
+/// ORGANISE/ACT applies the decision under governance, and LEARN appends the
+/// deliberation to the knowledge fabric (kind "deliberation").
+fn executive_tick(shared: &Arc<Shared>, body: &Value, trigger: &str) -> Result<TickOutcome> {
+    // find the brain: explicit designation for this tick, else the first
+    // member carrying the "executive" capability
+    let explicit = body.get("member_id").and_then(|x| x.as_str())
+        .unwrap_or("").trim().to_string();
+    let brain = {
+        let st = shared.store.lock().unwrap();
+        if explicit.is_empty() {
+            executive_find_brain_id(&st)
+                .and_then(|id| st.members.get(&id).map(|m| (m.id.clone(), m.name.clone())))
+        } else {
+            match st.members.get(&explicit) {
+                Some(m) if m.admin_status != "revoked" => Some((m.id.clone(), m.name.clone())),
+                Some(_) => None, // revoked -> no usable brain (409 below)
+                None => {
+                    return Ok(TickOutcome {
+                        ok: false, status: 404,
+                        body: json!({ "ok": false, "error":
+                            format!("designated member_id '{explicit}' is not in the directory") }),
+                    });
+                }
+            }
+        }
+    };
+    let Some((brain_id, brain_name)) = brain else {
+        {
+            let mut st = shared.store.lock().unwrap();
+            let _ = st.audit("executive-tick",
+                &format!("executive tick skipped: no executive brain member ({trigger})"));
+        }
+        return Ok(TickOutcome {
+            ok: false, status: 409,
+            body: json!({ "ok": false, "error":
+                "no executive brain member designated — assimilate one with the 'executive' capability" }),
+        });
+    };
+
+    // PERCEIVE: the snapshot the brain will reason over
+    let ts = now_iso();
+    let snap = executive_snapshot(shared, Some(brain_id.as_str()));
+
+    // DELIBERATE through the collective — same mail path as the chat shim:
+    // member.query to the brain, then poll for the correlated member.response
+    // (reply_to == the query's message_id). The brain is asked AS ITSELF:
+    // the executive literally borrows the member's mind for the beat.
+    let prompt = format!(
+        "You are the executive intelligence of LEGION, one collective being. \
+         Below is your current self-state as JSON. Apply the cognition loop: \
+         PERCEIVE the state; DELIBERATE the single highest-value next action; \
+         decide. Respond with ONLY a JSON object: \
+         {{\"decision\": \"create_task\"|\"assign\"|\"none\", \"title\": ..., \
+         \"capability_required\": ..., \"description\": ..., \"task_id\": ..., \
+         \"member_id\": ..., \"reasoning\": ...}}\n\nSELF-STATE:\n{}",
+        serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()));
+    let msg_id = {
+        let mut st = shared.store.lock().unwrap();
+        let mut msg = Message {
+            message_id: new_id("msg"),
+            from: brain_id.clone(),
+            to: brain_id.clone(),
+            mtype: "member.query".into(),
+            reply_to: String::new(),
+            conversation_id: String::new(),
+            timestamp: now_iso(),
+            payload: json!({ "text": prompt }),
+            metadata: json!({ "via": "executive-tick", "trigger": trigger }),
+            status: "accepted".into(),
+            seq: 0,
+        };
+        if msg.conversation_id.is_empty() { msg.conversation_id = msg.message_id.clone(); }
+        let appended = st.append_message(msg)?;
+        st.audit("executive-query", &format!(
+            "executive query {} -> brain '{brain_name}' ({brain_id}) [{trigger}]",
+            appended.message_id))?;
+        if let Some(bus) = &shared.bus {
+            bus.publish(&format!("LEGION.v1.member.{}.inbox", appended.to),
+                        &json!(appended).to_string());
+        }
+        appended.message_id
+    };
+    shared.bump();
+
+    // await the correlated member.response — same 250 ms poll and default
+    // 120 s timeout as the chat shim (body timeout_secs overrides)
+    let timeout_s: u64 = body.get("timeout_secs").and_then(|x| x.as_u64())
+        .filter(|s| *s > 0).unwrap_or(120);
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_s);
+    let raw = loop {
+        {
+            let st = shared.store.lock().unwrap();
+            let hit = st.messages.iter().find(|m| {
+                m.from == brain_id && m.to == brain_id
+                    && m.mtype == "member.response" && m.reply_to == msg_id
+            });
+            if let Some(m) = hit {
+                break m.payload.get("text").and_then(|t| t.as_str())
+                    .unwrap_or("").to_string();
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            break String::new();
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+
+    // UNDERSTAND: tolerant parse; an absent or unparseable answer is recorded
+    // honestly as decision "none" with the raw text (truncated) as reasoning
+    let parsed = extract_json_object(&raw);
+    let mut reasoning: String;
+    let decision: String = match &parsed {
+        None => {
+            reasoning = if raw.is_empty() {
+                format!("brain '{brain_name}' sent no member.response within \
+                         {timeout_s}s — deliberation attempt recorded honestly, \
+                         no action taken")
+            } else {
+                format!("brain response was not parseable as a decision JSON object: {}",
+                        trunc(&raw, 400))
+            };
+            "none".to_string()
+        }
+        Some(obj) => {
+            reasoning = obj.get("reasoning").and_then(|x| x.as_str())
+                .unwrap_or("").to_string();
+            let d = obj.get("decision").and_then(|x| x.as_str())
+                .unwrap_or("").trim().to_string();
+            if d.is_empty() { "none".to_string() } else { d }
+        }
+    };
+
+    // ORGANISE / ACT under governance — then LEARN
+    // EIC discipline: (1) THE PROPOSAL LAW — the brain's reply is a proposal,
+    // never an action; only the seven wire keys may appear, and any
+    // authority-class key (approve/grant/revoke/rotate/force/admin/…)
+    // REJECTS the proposal at the gate with no side effects.
+    // (2) COMMUNICATION ≠ AUTHORITY — the verdict comes from the
+    // deterministic rules below, never from the model's own claims.
+    const EXEC_ALLOWED_KEYS: [&str; 7] = ["decision", "title", "capability_required",
+        "description", "task_id", "member_id", "reasoning"];
+    const EXEC_AUTHORITY_KEYS: [&str; 10] = ["approve", "deny_decision", "grant",
+        "revoke", "rotate", "force", "admin", "permission", "secret", "suspend"];
+    let mut proposal_reject: Option<String> = None;
+    if let Some(obj) = &parsed {
+        if let Some(map) = obj.as_object() {
+            let auth: Vec<&str> = map.keys().map(|s| s.as_str())
+                .filter(|k| EXEC_AUTHORITY_KEYS.contains(k)).collect();
+            let unknown: Vec<&str> = map.keys().map(|s| s.as_str())
+                .filter(|k| !EXEC_ALLOWED_KEYS.contains(k)
+                    && !EXEC_AUTHORITY_KEYS.contains(k)).collect();
+            if !auth.is_empty() {
+                proposal_reject = Some(format!(
+                    "proposal rejected at the gate: authority-class field(s) {}",
+                    auth.join(", ")));
+            } else if !unknown.is_empty() {
+                proposal_reject = Some(format!(
+                    "proposal rejected at the gate: unknown field(s) {}",
+                    unknown.join(", ")));
+            }
+        }
+    }
+    let mut verdict = "noop".to_string();
+    let mut ledger_seq: u64 = 0;
+    let mut applied: Option<Value> = None;
+    let mut task_bus: Option<(String, String)> = None;
+    let kid = {
+        let mut st = shared.store.lock().unwrap();
+        match parsed.as_ref() {
+            Some(_) if proposal_reject.is_some() => {
+                // the gate fires before any governance rule: no create, no
+                // assign, no escalation — the attempt is only recorded
+                reasoning = format!("{} [{}]", proposal_reject.as_deref().unwrap_or(""),
+                                    reasoning).trim().to_string();
+                verdict = "reject".to_string();
+            }
+            Some(d) if decision == "create_task" => {
+                let title = d.get("title").and_then(|x| x.as_str())
+                    .unwrap_or("").trim().to_string();
+                if title.is_empty() {
+                    reasoning = format!(
+                        "{} [create_task not applied: the decision carried no title]",
+                        reasoning).trim().to_string();
+                } else {
+                    // a real task through the collective's own delegation
+                    // machinery: status open, the brain is the requester, and
+                    // candidates are computed exactly as POST /v1/tasks does
+                    let t = store::Task {
+                        id: new_id("t"),
+                        title: title.clone(),
+                        description: d.get("description").and_then(|x| x.as_str())
+                            .unwrap_or("").into(),
+                        capability_required: d.get("capability_required")
+                            .and_then(|x| x.as_str()).unwrap_or("").into(),
+                        requester_id: brain_id.clone(),
+                        assignee_id: String::new(),
+                        status: "open".into(),
+                        result: String::new(),
+                        history: vec![store::TaskEvent {
+                            ts: now_iso(), event: "created".into(),
+                            detail: "created by the executive (deliberation)".into(),
+                        }],
+                        created_at: now_iso(),
+                        updated_at: now_iso(),
+                    };
+                    let (need, requester, tid) =
+                        (t.capability_required.clone(), t.requester_id.clone(), t.id.clone());
+                    let mut candidates: Vec<Value> = st.members.values()
+                        .filter(|m| m.id != requester && m.admin_status != "revoked")
+                        .filter(|m| need.is_empty()
+                            || m.capabilities.iter().any(|c| c == &need))
+                        .map(|m| json!({ "id": m.id, "name": m.name,
+                                         "capabilities": m.capabilities,
+                                         "available": m.available() }))
+                        .collect();
+                    candidates.sort_by(|a, b| {
+                        let av = |v: &Value| v.get("available")
+                            .and_then(|x| x.as_bool()).unwrap_or(false);
+                        av(&b).cmp(&av(&a))
+                            .then_with(|| a.get("name").and_then(|x| x.as_str())
+                                .cmp(&b.get("name").and_then(|x| x.as_str())))
+                    });
+                    candidates.truncate(8);
+                    st.tasks.insert(tid.clone(), t);
+                    st.write_tasks()?;
+                    st.audit("executive-create", &format!(
+                        "executive created task '{title}' ({tid}) for brain '{brain_name}'"))?;
+                    task_bus = Some((format!("LEGION.v1.task.{tid}.events"),
+                        json!({ "task_id": tid, "event": "created",
+                                "capability": need, "ts": now_iso() }).to_string()));
+                    applied = Some(json!({ "action": "create_task",
+                                            "task_id": tid, "candidates": candidates }));
+                    verdict = "apply_create".to_string();
+                }
+            }
+            Some(d) if decision == "assign" => {
+                let tid = d.get("task_id").and_then(|x| x.as_str())
+                    .unwrap_or("").trim().to_string();
+                let mid = d.get("member_id").and_then(|x| x.as_str())
+                    .unwrap_or("").trim().to_string();
+                let task_ok = st.tasks.get(&tid)
+                    .map(|t| matches!(t.status.as_str(), "open" | "assigned"))
+                    .unwrap_or(false);
+                let member_ok = st.members.contains_key(&mid);
+                // governance: the ordinary requester -> member task permission
+                // must pass — the Executive's admin authority is deliberately
+                // NOT used to bypass the collective's own delegation rules
+                let perm_ok = st.tasks.get(&tid)
+                    .map(|t| st.perm_allows(&t.requester_id, &mid, "task"))
+                    .unwrap_or(false);
+                if task_ok && member_ok && perm_ok {
+                    let title = st.tasks.get(&tid).map(|t| t.title.clone())
+                        .unwrap_or_default();
+                    if let Some(t) = st.tasks.get_mut(&tid) {
+                        t.assignee_id = mid.clone();
+                        t.status = "assigned".into();
+                        t.updated_at = now_iso();
+                        t.history.push(store::TaskEvent {
+                            ts: now_iso(), event: "assigned".into(),
+                            detail: format!("{mid} (assigned by the executive)") });
+                    }
+                    st.write_tasks()?;
+                    st.audit("executive-assign", &format!(
+                        "executive assigned task '{title}' ({tid}) -> {mid}"))?;
+                    task_bus = Some((format!("LEGION.v1.task.{tid}.events"),
+                        json!({ "task_id": tid, "event": "assigned",
+                                "status": "assigned", "ts": now_iso() }).to_string()));
+                    applied = Some(json!({ "action": "assign",
+                                            "task_id": tid, "member_id": mid }));
+                    verdict = "apply_assign".to_string();
+                } else {
+                    // governance downgrade: the Executive may not force the
+                    // delegation — it escalates to the human approval queue
+                    let why = if mid.is_empty() {
+                        "decision carried no member_id".to_string()
+                    } else if !member_ok {
+                        format!("assignee '{mid}' is not in the directory")
+                    } else if !task_ok {
+                        format!("task '{tid}' is missing or not open/assigned")
+                    } else {
+                        format!("task delegation not authorised for this requester -> {mid} pair (default-deny)")
+                    };
+                    let apr = store::Approval {
+                        id: new_id("apr"),
+                        from: brain_id.clone(),
+                        subject: trunc(
+                            &format!("executive escalation: assign task {tid} to {mid}"), 120),
+                        detail: json!({ "decision": "assign", "task_id": tid,
+                                        "member_id": mid, "why": why,
+                                        "reasoning": reasoning, "trigger": trigger })
+                            .to_string(),
+                        status: "pending".into(),
+                        created_at: now_iso(),
+                        decided_by: String::new(),
+                        decided_at: String::new(),
+                    };
+                    let apr_id = apr.id.clone();
+                    st.approvals.insert(apr_id.clone(), apr);
+                    st.write_approvals()?;
+                    st.audit("executive-escalate", &format!(
+                        "executive escalated assign {tid} -> {mid}: {why} ({apr_id})"))?;
+                    applied = Some(json!({ "action": "escalated_approval",
+                                            "approval_id": apr_id, "why": why }));
+                    verdict = "escalate".to_string();
+                }
+            }
+            // "none" / anything unrecognized: no action — the reasoning is
+            // recorded in the LEARN item below
+            _ => {}
+        }
+
+        // LEARN: every deliberation becomes collective knowledge — the
+        // Executive's memory of its own thinking
+        let state_digest = store::sha256_hex(
+            serde_json::to_string(&snap).unwrap_or_default().as_bytes());
+        let k = store::KnowledgeItem {
+            id: new_id("k"),
+            title: format!("executive tick {ts}"),
+            content: json!({ "state_digest": state_digest, "decision": decision,
+                             "reasoning": reasoning, "applied": applied.clone() })
+                .to_string(),
+            kind: "deliberation".into(),
+            contributed_by: brain_id.clone(),
+            source: "executive".into(),
+            confidence: 0.5,
+            tags: vec!["executive".into()],
+            status: "active".into(),
+            access: "collective".into(),
+            supersedes: String::new(),
+            verifications: vec![],
+            created_at: now_iso(),
+            updated_at: now_iso(),
+        };
+        let kid = k.id.clone();
+        st.knowledge.insert(kid.clone(), k);
+        st.write_knowledge()?;
+        st.audit("executive-tick", &format!(
+            "executive tick [{trigger}]: decision={decision} applied={} brain='{brain_name}'",
+            applied.is_some()))?;
+        // EIC: the tick is chained into the append-only executive ledger —
+        // state + proposal hashed, verdict recorded, prev-hash chained.
+        let proposal_src = match &parsed {
+            Some(o) => o.to_string(),
+            None => raw.clone(),
+        };
+        let proposal_hash = store::sha256_hex(proposal_src.as_bytes());
+        let ledger_seq_local = st.executive_ledger_append(&state_digest, &proposal_hash,
+            &verdict, &decision, &applied.clone().unwrap_or(json!(null)), &reasoning)
+            .ok()
+            .and_then(|r| r.get("seq").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
+        ledger_seq = ledger_seq_local;
+        kid
+    };
+    if let (Some(bus), Some((subject, payload))) = (&shared.bus, task_bus) {
+        bus.publish(&subject, &payload);
+    }
+    shared.bump();
+
+    Ok(TickOutcome {
+        ok: true,
+        status: 200,
+        body: json!({
+            "ok": true,
+            "brain": { "member_id": brain_id, "name": brain_name },
+            "verdict": verdict,
+            "decision": decision,
+            "applied": applied,
+            "reasoning": reasoning,
+            "ledger_seq": ledger_seq,
+            "knowledge_id": kid,
+        }),
+    })
+}
+
+/// The continuous cognition loop. OFF by default (governance first): it runs
+/// only when LEGION_EXEC_TICK_SECS > 0 at startup. Every beat calls the same
+/// tick logic with admin authority (audited "executive-tick"); any failure is
+/// logged to stderr and the loop continues.
+fn executive_loop(shared: Arc<Shared>, secs: u64) {
+    loop {
+        std::thread::sleep(Duration::from_secs(secs));
+        match executive_tick(&shared, &json!({}), "loop") {
+            Ok(out) => {
+                let d = out.body.get("decision").and_then(|x| x.as_str()).unwrap_or("?");
+                let a = match out.body.get("applied") {
+                    Some(v) if !v.is_null() => "yes",
+                    _ => "none",
+                };
+                if out.ok {
+                    eprintln!("[executive] tick: decision={d} applied={a}");
+                } else {
+                    let e = out.body.get("error").and_then(|x| x.as_str()).unwrap_or("");
+                    eprintln!("[executive] tick refused ({d}): {e} — continuing");
+                }
+            }
+            Err(e) => eprintln!("[executive] tick failed: {e} — continuing"),
+        }
+    }
 }
 
 // ------------------------------------------------------------------ server
@@ -2017,6 +2633,21 @@ fn main() -> Result<()> {
         let s = Arc::clone(&shared);
         std::thread::spawn(move || bus_ingest(s, rx));
     }
+    // Legion Executive v1 — the continuous cognition loop. OFF by default
+    // (governance first): LEGION_EXEC_TICK_SECS > 0 spawns the background
+    // deliberation thread; every beat is admin-authority and audited, and a
+    // failed beat logs to stderr and never takes the node down.
+    let exec_secs: u64 = std::env::var("LEGION_EXEC_TICK_SECS").ok()
+        .and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+    if exec_secs > 0 {
+        let s = Arc::clone(&shared);
+        std::thread::spawn(move || executive_loop(s, exec_secs));
+    }
+    println!("[legion] executive loop {}", if exec_secs > 0 {
+        format!("ON: tick every {exec_secs}s")
+    } else {
+        "OFF (default; set LEGION_EXEC_TICK_SECS>0 to enable)".to_string()
+    });
     let addr = if listen_all { "0.0.0.0" } else { "127.0.0.1" };
     let listener = TcpListener::bind((addr, port))?;
     let auth_note = if shared.admin_token.is_some() { "admin token ON" } else { "open node (loopback)" };

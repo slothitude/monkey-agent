@@ -40,6 +40,10 @@ voice.
 - **Default-deny.** Nothing in the collective talks to anything else without
   an explicit grant — and grants gate BOTH directions. Oversight is human:
   dangerous actions open an approval request that only the admin can decide.
+- **Contract-governed.** The model proposes; a deterministic kernel decides
+  what is authorised; the ledger records (see `VISION.md` §9). The Executive
+  thinks through the collective but its proposals pass a wire-key gate, its
+  verdicts are deterministic, and every tick chains into a hash ledger.
 
 Monkey is the agent implementation; a Monkey is an individual member; an
 army of Monkeys is LEGION.

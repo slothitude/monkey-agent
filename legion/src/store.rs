@@ -3,6 +3,7 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -576,6 +577,75 @@ impl Store {
         let mut v = self.federated.clone();
         v.sort_by(|a, b| a.url.cmp(&b.url));
         Self::write_atomic(self.dir.join("federated.json"), &serde_json::to_string_pretty(&v)?)
+    }
+
+    /// EIC discipline — the executive ledger: every tick appends a
+    /// hash-chained record (each record hashes the previous hash). The chain
+    /// is verified on load; a broken chain is REPORTED (chain_valid=false),
+    /// never silently rewritten. Append-only: nothing edits old rows.
+    pub fn executive_ledger_append(&mut self, state_hash: &str, proposal_hash: &str,
+                                   verdict: &str, decision: &str, applied: &Value,
+                                   reasoning: &str) -> Result<Value> {
+        let cut = |s: &str, n: usize| -> String {
+            s.chars().take(n).collect()
+        };
+        let p = self.dir.join("executive-ledger.jsonl");
+        let (last_hash, seq) = if p.exists() {
+            let last = fs::read_to_string(&p)?
+                .lines().filter(|l| !l.trim().is_empty()).last()
+                .and_then(|l| serde_json::from_str::<Value>(l).ok());
+            match last {
+                Some(v) => (v.get("hash").and_then(|x| x.as_str())
+                               .unwrap_or("").to_string(),
+                            v.get("seq").and_then(|x| x.as_u64()).unwrap_or(0)),
+                None => (String::new(), 0),
+            }
+        } else { (String::new(), 0) };
+        let mut rec = json!({
+            "seq": seq + 1,
+            "ts": now_iso(),
+            "state_hash": state_hash,
+            "proposal_hash": proposal_hash,
+            "verdict": verdict,
+            "decision": decision,
+            "applied": applied,
+            "reasoning": cut(reasoning, 400),
+            "prev_hash": last_hash,
+        });
+        let hash = sha256_hex(
+            format!("{}{}", last_hash, rec.to_string()).as_bytes());
+        rec["hash"] = json!(hash);
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p)?;
+        writeln!(f, "{}", rec)?;
+        Ok(rec)
+    }
+
+    /// (records newest-last, chain_valid) — the chain recomputes over every
+    /// row; a single mismatch flags the whole ledger honestly.
+    pub fn executive_ledger_load(&self) -> (Vec<Value>, bool) {
+        let p = self.dir.join("executive-ledger.jsonl");
+        if !p.exists() { return (Vec::new(), true); }
+        let mut out = Vec::new();
+        let mut prev = String::new();
+        let mut valid = true;
+        for l in fs::read_to_string(&p).unwrap_or_default().lines()
+            .filter(|l| !l.trim().is_empty()) {
+            let Ok(v) = serde_json::from_str::<Value>(l) else {
+                valid = false; break;
+            };
+            let want = v.get("hash").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let stated_prev = v.get("prev_hash").and_then(|x| x.as_str())
+                .unwrap_or("").to_string();
+            let mut check = v.clone();
+            check["hash"] = json!("");
+            let got = sha256_hex(
+                format!("{}{}", stated_prev, check.to_string()).as_bytes());
+            if stated_prev != prev || got != want { valid = false; break; }
+            prev = want;
+            out.push(v);
+        }
+        (out, valid)
     }
 
     /// Scored retrieval over title/tags/content (title ×3, tags ×2).

@@ -120,6 +120,7 @@
     <button data-v="knowledge">Collective Knowledge</button>
     <button data-v="messages">Communications</button>
     <button data-v="approvals">Approvals</button>
+    <button data-v="executive">Executive</button>
     <button data-v="permissions">Permissions</button>
     <button data-v="activity">Activity</button>
     <button data-v="settings">Settings</button>
@@ -425,6 +426,64 @@ const views = {
       </table>`;
   },
 
+  async executive() {
+    let st = null, auth = false;
+    try {
+      const r = await api("GET", "/v1/executive/state", undefined, true);
+      if (r.ok) st = r.data;
+      else if (r.status === 401) auth = true;
+    } catch { }
+    if (!st || typeof st !== "object") {
+      view.innerHTML = `<h2>Executive <small>the collective, thinking through one member</small></h2>
+        <div class="empty">${auth ? "the executive needs the admin token" : "the executive wakes when the node carries it"}</div>`;
+      return;
+    }
+    const col = st.collective || {};
+    const tasks = col.tasks || {};
+    const brain = st.brain;
+    const chip = (k, v) => `<span class="pill"><span style="color:var(--em);font-weight:700">${esc(v)}</span> ${esc(k)}</span>`;
+    const label = u => typeof u === "string" ? u : (u && (u.title || u.id || u.name)) || JSON.stringify(u);
+    const ap = col.approvals_pending || 0;
+    let hist = [];
+    try {
+      const r = await api("GET", "/v1/executive/history", undefined, true);
+      if (r.ok) hist = Array.isArray(r.data) ? r.data : (r.data.items || []);
+    } catch { }
+    const decOf = it => {
+      let d = it.decision;
+      if (!d && typeof it.content === "string" && it.content.trim().startsWith("{")) {
+        try { d = JSON.parse(it.content).decision; } catch { }
+      }
+      return d || "deliberation";
+    };
+    const last = state.exLast ? `<div class="cred" style="display:block">last decision — <b>${esc(state.exLast.decision)}</b>: ${esc(state.exLast.reasoning)}</div>` : "";
+    view.innerHTML = `
+      <h2>Executive <small>the collective, thinking through one member</small>
+        ${brain ? `<span class="pill online" title="designated executive brain">brain: ${esc(brain.name || brain.member_id)}</span>`
+                : '<span class="pill">no executive brain</span>'}
+        <span class="pill ${ap > 0 ? "pending hot" : "pending"}" style="margin-left:6px">${ap} approvals pending</span></h2>
+      <div>${["open", "assigned", "in_progress", "completed", "failed"].map(k => chip(k, tasks[k] ?? 0)).join("")}</div>
+      <h2 style="margin-top:18px">Unclaimed work</h2>
+      ${(col.unclaimed || []).map(u => `<div class="cand">▸ ${esc(label(u))}</div>`).join("") || '<div class="cand">nothing unclaimed</div>'}
+      <h2 style="margin-top:18px">Stalled</h2>
+      <div>${(col.stalled || []).map(u => `<span class="pill busy">${esc(label(u))}</span>`).join("") || '<span class="pill">none stalled</span>'}</div>
+      <h2 style="margin-top:18px">Uncertainties</h2>
+      ${(col.uncertainties || []).map(u => `<div class="cand" style="color:var(--faint)">• ${esc(label(u))}</div>`).join("") || '<div class="cand" style="color:var(--faint)">none recorded</div>'}
+      <h2 style="margin-top:22px">Deliberate now <small>one tick — the brain answers its own mail</small></h2>
+      <form onsubmit="return false">
+        <label>Brain member id (optional)<input id="xMid" placeholder="first executive-capable member if blank"></label>
+        <button class="btn" id="tickBtn" onclick="deliberate()">Deliberate now</button>
+      </form>
+      <div class="err" id="exErr"></div>
+      ${last}
+      <h2 style="margin-top:22px">Deliberation log <small>the executive's memory</small></h2>
+      <div class="feed">${hist.map(it => {
+        const ts = it.created_at || it.ts || "";
+        const why = String(it.reasoning || it.content || it.title || "").slice(0, 140);
+        return `<div class="ev"><span class="t">${esc(ts)}</span><span class="k">${esc(decOf(it))}</span><span>${esc(why)}</span></div>`;
+      }).join("") || '<div class="empty">no deliberations yet</div>'}</div>`;
+  },
+
   async permissions() {
     const { data } = await api("GET", "/v1/permissions");
     const { data: d } = await api("GET", "/v1/discovery");
@@ -552,6 +611,24 @@ async function decideApproval(id, decision) {
     btns.forEach(b => { if (b) b.disabled = false; });
     const el = document.getElementById("aperr_" + id);
     if (el) el.textContent = e.message;
+  }
+}
+async function deliberate() {
+  const btn = $("#tickBtn");
+  if (btn) btn.disabled = true;
+  note("#exErr", "");
+  const mid = ($("#xMid")?.value || "").trim();
+  try {
+    const { data } = await api("POST", "/v1/executive/tick", mid ? { member_id: mid } : {});
+    const d = data && typeof data === "object" ? data : {};
+    const dec = d.decision || (d.result || {}).decision || JSON.stringify(d).slice(0, 60);
+    const why = d.reasoning || (d.result || {}).reasoning || d.title || JSON.stringify(d).slice(0, 200);
+    state.exLast = { decision: String(dec), reasoning: String(why).slice(0, 400) };
+    note("#exErr", "the collective deliberated ✓", true);
+    refresh();
+  } catch (e) {
+    note("#exErr", e.message);
+    if (btn) btn.disabled = false;
   }
 }
 async function contribute() {

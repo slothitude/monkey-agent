@@ -1,9 +1,20 @@
 # LEGION — Full Program Step-Out
 
 **Universal AI Collective · made by monkeys** 🐒
-Companion to `ARCHITECTURE.md` (the freeze). This document steps every phase
-into concrete, house-specific steps: what gets built, where it runs, what
-proves it done. Status marks: `[x]` done · `[~]` started · `[ ]` pending.
+Companion to `VISION.md` (the owner's canon: one being, the eight systems,
+the cognition loop, the five evolutionary stages) and `ARCHITECTURE.md`
+(the freeze). This document steps every phase into concrete, house-specific
+steps: what gets built, where it runs, what proves it done. Status marks:
+`[x]` done · `[~]` started · `[ ]` pending.
+
+**Evolutionary stages (VISION.md §7):** Stage 1 coordinated collective ✅ ·
+Stage 2 adaptive orchestration ◐ (the Legion Executive lands now) ·
+Stage 3 collective cognition ◐ · Stage 4 autonomous operation ·
+Stage 5 distributed Legion ◐ (federation v1 live rog↔lappy).
+The Executive follows the owner's EIC discipline: the brain's reply is a
+PROPOSAL (fixed wire keys, authority-class keys rejected at the gate),
+verdicts come from a deterministic evaluator, communication ≠ authority,
+and every tick chains into a hash-ledger.
 
 ---
 
