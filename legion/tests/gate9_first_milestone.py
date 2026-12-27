@@ -48,8 +48,11 @@ if hasattr(sys.stdout, "reconfigure"):
 
 URL = "http://127.0.0.1:8601"
 ADMIN = os.environ.get("LEGION_TOKEN", "monkey-army")
-LM = "http://127.0.0.1:1234"
-LANE = "lfm3-omni-2b"
+# the brain lane: the owner's directive — LAPPY minicpm5 (steady compact
+# JSON, reasoning separated), env-overridable for any OpenAI-compatible
+# endpoint
+LM = os.environ.get("GATE9_LM_BASE", "http://192.168.0.33:8180")
+LANE = os.environ.get("GATE9_LM_MODEL", "minicpm5")
 steps = []
 
 
@@ -102,7 +105,9 @@ def extract_json_obj(text):
     return t
 
 
-def lmstudio_probe(timeout=3):
+def lmstudio_probe(timeout=45):
+    # 45s: llama-swap loads the model on demand — the probe pays the cold
+    # load so the deliberation lane runs warm
     try:
         req = urllib.request.Request(LM + "/v1/chat/completions", method="POST")
         req.add_header("Content-Type", "application/json")
@@ -114,7 +119,7 @@ def lmstudio_probe(timeout=3):
         return False
 
 
-def ask_lmstudio(prompt, timeout=120):
+def ask_lmstudio(prompt, timeout=290):
     req = urllib.request.Request(LM + "/v1/chat/completions", method="POST")
     req.add_header("Content-Type", "application/json")
     # compact-single-line demand rides the prompt too (see Brain reply
@@ -162,14 +167,27 @@ class Responder:
         text = (payload.get("text") or payload.get("question")
                 or payload.get("state") or json.dumps(payload))
         if self.brain:
-            # the server prompt is self-contained (it demands ONLY the JSON
-            # project structure) — forward it with compact-output law: a 2B
-            # model pretty-printing multi-line JSON truncates mid-object and
-            # the kernel honestly rejects the unparseable remainder
-            prompt = (f"{str(text)[:8000]}\n\nRespond with ONLY the JSON "
-                      f"object — COMPACT single line, no newlines inside the "
-                      f"object, at most 3 phases, reasoning under 40 words, "
-                      f"no prose before or after, no markdown fences.")
+            # COMPACT BRAIN PROMPT — the server's full self-state prompt runs
+            # ~8000 chars, and minicpm5 on lappy CPU-offloads expert blocks
+            # (-ot ffn to CPU), so long prompts take minutes of CPU prompt
+            # processing and blow the deliberation budget. The objective is
+            # the ONLY free variable the kernel needs from us: send a tight
+            # prompt that carries it, and keep the compact-output law.
+            obj = ""
+            for line in str(text).splitlines():
+                if "objective" in line.lower() and len(line.strip()) > 20:
+                    obj = line.strip()[:300]
+                    break
+            prompt = (
+                f"Plan a project for this objective: {obj}\n"
+                f"Respond with ONLY a compact single-line JSON object, no "
+                f"newlines inside the object: "
+                f'{{"title": "<short name>", "completion": "<one sentence '
+                f'acceptance criteria>", "phases": [{{"title": "<phase>", '
+                f'"capability": "research|coding|writing|testing|godot", '
+                f'"description": "<one sentence>"}} x 2-3], "reasoning": '
+                f'"under 30 words"}} — no prose before or after, no markdown '
+                f"fences.")
             try:
                 raw = ask_lmstudio(prompt)
             except Exception as e:
@@ -329,8 +347,11 @@ def main():
 
             objective = ("Research, design and verify a one-page house-style "
                          f"welcome site for the collective (run {ts})")
+            # the Lappy brain needs its load time + reasoning: give the
+            # deliberation 300s server-side and the responder's HTTP lane 290s
             s, out = call("POST", "/v1/legion/undertake", ADMIN,
-                          {"objective": objective, "timeout_secs": 110}, timeout=140)
+                          {"objective": objective, "timeout_secs": 300},
+                          timeout=320)
             verdict = out.get("verdict")
             project = out.get("project") or {}
             pid = project.get("id")

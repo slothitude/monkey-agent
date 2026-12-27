@@ -1,0 +1,19 @@
+{"ts":"2026-12-27T15:12:19Z","kind":"seed","detail":"house-node-01 registered with 3 founding members"}
+{"ts":"2026-12-27T15:12:30Z","kind":"harness","detail":"harness registered: gate11-harness-1798384350 (credential issued, hashed at rest)"}
+{"ts":"2026-12-27T15:12:30Z","kind":"assimilate","detail":"member registered: G11Original-1798384350 (native) under harness h-d72091535a60a425-ca91ae90-9153"}
+{"ts":"2026-12-27T15:12:30Z","kind":"member-update","detail":"member patched: G11Original-1798384350 ({\"personality\":{\"curiosity\":\"high\",\"humor\":\"dry\",\"loyalty\":\"house-first\"}})"}
+{"ts":"2026-12-27T15:12:30Z","kind":"knowledge","detail":"knowledge contributed: 'collective lore A 1798384350' by m-d71f84ec6870f845-cc6c04a4-84ec (source: member:m-d71f84ec6870f845-cc6c04a4-84ec)"}
+{"ts":"2026-12-27T15:12:30Z","kind":"knowledge","detail":"knowledge contributed: 'collective lore B 1798384350' by m-d71f84ec6870f845-cc6c04a4-84ec (source: member:m-d71f84ec6870f845-cc6c04a4-84ec)"}
+{"ts":"2026-12-27T15:12:30Z","kind":"knowledge","detail":"knowledge contributed: 'private mind 1798384350' by m-d71f84ec6870f845-cc6c04a4-84ec (source: member:m-d71f84ec6870f845-cc6c04a4-84ec)"}
+{"ts":"2026-12-27T15:12:30Z","kind":"fingerprint-export","detail":"fingerprint exported for G11Original-1798384350 (m-d71f84ec6870f845-cc6c04a4-84ec) — blueprint only, credentials never appear"}
+{"ts":"2026-12-27T15:12:30Z","kind":"fingerprint-export","detail":"fingerprint exported for G11Original-1798384350 (m-d71f84ec6870f845-cc6c04a4-84ec) — blueprint only, credentials never appear"}
+{"ts":"2026-12-27T15:12:30Z","kind":"admin","detail":"member suspend: G11Original-1798384350 (presence now suspended)"}
+{"ts":"2026-12-27T15:12:30Z","kind":"member-replicate","detail":"member-replicate: identity m-d71f84ec6870f845-cc6c04a4-84ec restored on a new harness; credentials reissued, never copied"}
+{"ts":"2026-12-27T15:12:30Z","kind":"knowledge","detail":"knowledge contributed: 'post-replicate thought 1798384350' by m-d71f84ec6870f845-cc6c04a4-84ec (source: member:m-d71f84ec6870f845-cc6c04a4-84ec)"}
+{"ts":"2026-12-27T15:12:30Z","kind":"fingerprint-export","detail":"fingerprint exported for G11Original-1798384350 (m-d71f84ec6870f845-cc6c04a4-84ec) — blueprint only, credentials never appear"}
+{"ts":"2026-12-27T15:12:30Z","kind":"member-clone","detail":"clone 'G11Original-1798384350-descendant-7498' (m-d73cbfc29adb4fdf-d4e1f7d8-bfc2) minted from the fingerprint of parent=m-d71f84ec6870f845-cc6c04a4-84ec ('G11Original-1798384350'); capabilities 2, knowledge inherited: 3; permission grants: 0 (default-deny birthright)"}
+{"ts":"2026-12-27T15:12:30Z","kind":"security","detail":"message DENIED m-d73cbfc29adb4fdf-d4e1f7d8-bfc2 -> m-d71f84ec6870f845-cc6c04a4-84ec (default-deny, no rule)"}
+{"ts":"2026-12-27T15:12:30Z","kind":"assimilate","detail":"member registered: G11Doomed-1798384350 (native) under harness h-d72091535a60a425-ca91ae90-9153"}
+{"ts":"2026-12-27T15:12:30Z","kind":"fingerprint-export","detail":"fingerprint exported for G11Doomed-1798384350 (m-d7920b579b046200-d95e4e74-0b57) — blueprint only, credentials never appear"}
+{"ts":"2026-12-27T15:12:30Z","kind":"member-update","detail":"member patched: G11Doomed-1798384350 ({\"admin_status\":\"revoked\"})"}
+{"ts":"2026-12-27T15:12:42Z","kind":"fingerprint-export","detail":"fingerprint exported for G11Original-1798384350-descendant-7498 (m-d73cbfc29adb4fdf-d4e1f7d8-bfc2) — blueprint only, credentials never appear"}

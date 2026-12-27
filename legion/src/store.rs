@@ -226,6 +226,13 @@ pub struct Member {
     #[serde(default)] pub auth_identity: String,
     #[serde(default = "now_iso")] pub created_at: String,
     #[serde(default)] pub last_heartbeat: f64,
+    // MFS v1 (monkey fingerprinting): lineage + portable identity.
+    // parent_id "" = original; fingerprint_sig "" = no fingerprint minted;
+    // personality is a free-form trait map — BTreeMap so the canonical
+    // serialization of a fingerprint is deterministic across nodes.
+    #[serde(default)] pub parent_id: String,
+    #[serde(default)] pub fingerprint_sig: String,
+    #[serde(default)] pub personality: std::collections::BTreeMap<String, String>,
 }
 fn default_type() -> String { "native".into() }
 fn default_registered() -> String { "registered".into() }
@@ -819,6 +826,8 @@ impl Store {
                 capabilities: caps.iter().map(|s| s.to_string()).collect(), endpoints: vec![], presence_self: "registered".into(),
                 admin_status: String::new(), credential: cred_hash(new_id("cred")), auth_identity: String::new(),
                 created_at: now_iso(), last_heartbeat: 0.0,
+                parent_id: String::new(), fingerprint_sig: String::new(),
+                personality: Default::default(),
             });
         }
         self.write_members()?;

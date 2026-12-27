@@ -323,6 +323,58 @@ fn federation_manifest(shared: &Arc<Shared>, stream: &mut TcpStream) -> Result<(
     Ok(())
 }
 
+// ------------------------------------ monkey fingerprints (MFS v1, gate 11)
+//
+// ONE fingerprint format, TWO identity outcomes (owner canon):
+//   REPLICATE — the SAME monkey restored on a new device/harness: same
+//     permanent id (identity continuity — its private fabric items, group
+//     memberships and permission rules stay attached because the id never
+//     changes), NEW credentials (reissued once here — replication must
+//     never copy credentials; the new device receives its own authorised
+//     credentials).
+//   CLONE — a NEW monkey: new permanent id, selected traits inherited,
+//     its own permission boundary (ZERO grants — default-deny is the
+//     birthright), optional knowledge inheritance (collective/project only,
+//     never the parent's private memory).
+//
+// The fingerprint is a versioned blueprint: {"format":
+// "legion-monkey-fingerprint","version":1, identity, personality,
+// capabilities, appearance, inheritance, integrity}. Carriers (file · QR ·
+// QR-GIF · video) are out of scope for v1 — the FORMAT is the law.
+//
+// SIGNATURE SCHEME + honest boundary: integrity.signature =
+// sha256_hex(fingerprint_secret + canonical_minified(identity + personality +
+// capabilities + appearance + inheritance)), where fingerprint_secret is the
+// NODE SALT (the same per-node secret that hashes credentials at rest).
+// Same-node verification is therefore cryptographic. CROSS-NODE verification
+// needs real per-member keypairs (ed25519 via crates.io when the build
+// regains network) — that is MFS v2 — so the import route REFUSES any
+// fingerprint whose integrity.signed_by names another node with 409 naming
+// the reason, and never fake-verifies.
+
+/// Stable per-node id: derived inline from the salt on each call
+/// (deterministic from salt — no new persisted state), new_id-style
+/// stability discipline.
+fn mfs_node_id(salt: &str) -> String {
+    store::sha256_hex(salt.as_bytes())[..16].to_string()
+}
+
+/// The five signed sections, assembled in ONE fixed insertion order so the
+/// canonical minified serialization is byte-identical on export and import.
+fn mfs_sections(identity: &Value, personality: &Value, capabilities: &Value,
+                appearance: &Value, inheritance: &Value) -> Value {
+    json!({ "identity": identity, "personality": personality,
+            "capabilities": capabilities, "appearance": appearance,
+            "inheritance": inheritance })
+}
+
+/// sha256(fingerprint_secret + canonical_minified(sections)) — the MFS v1
+/// integrity signature (fingerprint_secret = node salt, see above).
+fn mfs_signature(salt: &str, sections: &Value) -> String {
+    let canonical = serde_json::to_string(sections).unwrap_or_default();
+    store::sha256_hex(format!("{salt}{canonical}").as_bytes())
+}
+
 /// Raw stdlib HTTP/1.1 GET for the federation manifest pull (7.3).
 /// Honest limits, documented: no TLS, no redirects, and NO chunked
 /// transfer-encoding — LEGION nodes always answer with Content-Length
@@ -632,6 +684,10 @@ fn handle_api(
                 auth_identity: body_v.get("auth_identity").and_then(|x| x.as_str()).unwrap_or("").into(),
                 created_at: now_iso(),
                 last_heartbeat: 0.0,
+                // MFS v1: every born monkey is an original with no fingerprint yet
+                parent_id: String::new(),
+                fingerprint_sig: String::new(),
+                personality: Default::default(),
             };
             let id = member.id.clone();
             st.members.insert(id.clone(), member);
@@ -827,6 +883,15 @@ fn handle_api(
                         }
                         m.admin_status = s.into();
                     }
+                    // MFS v1: personality is an admin-governed free-form trait
+                    // map (feeds the fingerprint); a non-string value is
+                    // stringified honestly rather than dropped silently.
+                    if let Some(pm) = body_v.get("personality").and_then(|x| x.as_object()) {
+                        m.personality = pm.iter()
+                            .map(|(k, v)| (k.clone(),
+                                v.as_str().map(String::from).unwrap_or_else(|| v.to_string())))
+                            .collect();
+                    }
                     if body_v.get("rotate_credential").and_then(|x| x.as_bool()).unwrap_or(false) {
                         let cred = new_id("cred");
                         m.credential = store::sha256_hex(format!("{salt}{cred}").as_bytes());
@@ -917,6 +982,300 @@ fn handle_api(
             drop(st);
             shared.bump();
             respond_json(stream, 200, &json!({ "ok": true }));
+        }
+        // ---- MFS v1: monkey fingerprinting — export · lineage · import ------
+        // Two identity outcomes, one format: REPLICATE restores the SAME
+        // monkey (same id, NEW credentials), CLONE mints a NEW monkey with
+        // its own default-deny boundary. Carriers (file · QR · QR-GIF ·
+        // video) are out of scope for v1 — the FORMAT is the law.
+        ("GET", "members", id, "fingerprint") => {
+            // admin or the member's own harness (controls_member: admin,
+            // the member itself, or its owning harness)
+            let mut st = shared.store.lock().unwrap();
+            if !controls_member(&st, &principal, id) {
+                err_json(stream, 403, "not your member");
+                return Ok(());
+            }
+            let Some(m) = st.members.get(id) else {
+                err_json(stream, 404, "no such member");
+                return Ok(());
+            };
+            let node_id = mfs_node_id(&st.salt);
+            let identity = json!({ "monkey_id": m.id, "name": m.name, "public_key": "" });
+            let personality = json!(m.personality); // BTreeMap → deterministic canonical order
+            let capabilities = json!(m.capabilities);
+            let appearance = json!({ "avatar": "" });
+            let inheritance = json!({ "parent_id": m.parent_id, "source_fingerprint": m.fingerprint_sig });
+            let sections = mfs_sections(&identity, &personality, &capabilities, &appearance, &inheritance);
+            let sig = mfs_signature(&st.salt, &sections);
+            let fp = json!({
+                "format": "legion-monkey-fingerprint",
+                "version": 1,
+                "identity": identity,
+                "personality": personality,
+                "capabilities": capabilities,
+                "appearance": appearance,
+                "inheritance": inheritance,
+                "integrity": { "algorithm": "sha256+salt-v1", "signed_by": node_id, "signature": sig },
+            });
+            // SAFEGUARD: credentials NEVER appear in a fingerprint —
+            // replication must not copy credentials; the new device receives
+            // its own authorised credentials (issued once at import).
+            let name = m.name.clone();
+            let mid = m.id.clone();
+            st.audit("fingerprint-export",
+                     &format!("fingerprint exported for {name} ({mid}) — blueprint only, credentials never appear"))?;
+            drop(st);
+            respond_json(stream, 200, &fp);
+        }
+        ("GET", "members", id, "lineage") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            let st = shared.store.lock().unwrap();
+            let Some(m) = st.members.get(id) else {
+                err_json(stream, 404, "no such member");
+                return Ok(());
+            };
+            let mut children: Vec<String> = st.members.values()
+                .filter(|x| x.parent_id == m.id).map(|x| x.id.clone()).collect();
+            children.sort(); // deterministic
+            respond_json(stream, 200, &json!({
+                "monkey_id": m.id, "parent_id": m.parent_id,
+                "children": children, "fingerprint_sig": m.fingerprint_sig,
+            }));
+        }
+        ("POST", "members", "import", "") => {
+            if !admin {
+                err_json(stream, 403, "admin only — fingerprint import is an administrative act");
+                return Ok(());
+            }
+            let fp = body_v.get("fingerprint").cloned().unwrap_or(Value::Null);
+            if !fp.is_object() {
+                err_json(stream, 400, "fingerprint object required");
+                return Ok(());
+            }
+            let mode = body_v.get("mode").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if mode != "replicate" && mode != "clone" {
+                err_json(stream, 400, "mode must be replicate|clone");
+                return Ok(());
+            }
+            // format + version exact — the FORMAT is the law
+            if fp.get("format").and_then(|x| x.as_str()) != Some("legion-monkey-fingerprint")
+                || fp.get("version").and_then(|x| x.as_u64()) != Some(1) {
+                err_json(stream, 400,
+                         "not a legion-monkey-fingerprint v1 blueprint (format/version mismatch)");
+                return Ok(());
+            }
+            let mut st = shared.store.lock().unwrap();
+            // Cross-node refusal BEFORE any signature attempt (honesty): a
+            // foreign salt can never produce a locally-valid signature, so
+            // naming the true reason (409, keypairs are MFS v2) beats a
+            // misleading 403. Never fake-verified.
+            let signed_by = fp.get("integrity").and_then(|i| i.get("signed_by"))
+                .and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if signed_by.is_empty() {
+                err_json(stream, 400, "fingerprint integrity block missing signed_by");
+                return Ok(());
+            }
+            if signed_by != mfs_node_id(&st.salt) {
+                err_json(stream, 409,
+                         "cross-node fingerprints need keypair verification (MFS v2) — refused honestly");
+                return Ok(());
+            }
+            // Semantic identity gates BEFORE the cryptographic gate: the
+            // refusal must name the true cause, and the signature still gates
+            // every mutation below (tampered payloads never reach the apply).
+            let monkey_id = fp.get("identity").and_then(|i| i.get("monkey_id"))
+                .and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if monkey_id.is_empty() {
+                err_json(stream, 400, "identity.monkey_id required");
+                return Ok(());
+            }
+            if mode == "replicate" {
+                if !st.members.contains_key(&monkey_id) {
+                    err_json(stream, 409,
+                             "unknown monkey on this node — replicate restores an existing identity, cloning creates a new one");
+                    return Ok(());
+                }
+                if st.members.get(&monkey_id).map(|m| m.admin_status == "revoked").unwrap_or(false) {
+                    err_json(stream, 403,
+                             "a revoked monkey cannot be replicated — revocation is the immune system's final word");
+                    return Ok(());
+                }
+            }
+            // The cryptographic gate: recompute over the five signed sections
+            // with the LOCAL salt. Tampered payload + kept signature → 403.
+            let sections = mfs_sections(
+                fp.get("identity").unwrap_or(&Value::Null),
+                fp.get("personality").unwrap_or(&Value::Null),
+                fp.get("capabilities").unwrap_or(&Value::Null),
+                fp.get("appearance").unwrap_or(&Value::Null),
+                fp.get("inheritance").unwrap_or(&Value::Null));
+            let expect = mfs_signature(&st.salt, &sections);
+            let got_sig = fp.get("integrity").and_then(|i| i.get("signature"))
+                .and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if got_sig.is_empty() || got_sig != expect {
+                err_json(stream, 403, "fingerprint signature invalid");
+                return Ok(());
+            }
+            // blueprint fields (post-verification only)
+            let blue_name = fp.get("identity").and_then(|i| i.get("name"))
+                .and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let blue_caps: Vec<String> = fp.get("capabilities").and_then(|x| x.as_array())
+                .map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            let blue_personality: std::collections::BTreeMap<String, String> =
+                fp.get("personality").and_then(|x| x.as_object())
+                    .map(|o| o.iter().map(|(k, v)| (k.clone(),
+                        v.as_str().map(String::from).unwrap_or_else(|| v.to_string())))
+                        .collect())
+                    .unwrap_or_default();
+            let blue_parent = fp.get("inheritance").and_then(|i| i.get("parent_id"))
+                .and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let salt = st.salt.clone();
+            let inherit_knowledge = body_v.get("inherit_knowledge")
+                .and_then(|x| x.as_bool()).unwrap_or(false);
+            // credentials are issued fresh at import and returned ONCE here
+            let cred = new_id("cred");
+            let cred_hash = store::sha256_hex(format!("{salt}{cred}").as_bytes());
+            if mode == "replicate" {
+                // RESTORE the same identity — identity continuity means the
+                // private fabric items, group memberships and permission
+                // rules stay attached (same id moves nothing).
+                let current_name = st.members.get(&monkey_id)
+                    .map(|m| m.name.clone()).unwrap_or_default();
+                // the directory keeps member names unique: the blueprint name
+                // wins unless another member already holds it, then we say so
+                let name_conflict = !blue_name.is_empty() && blue_name != current_name
+                    && st.members.values().any(|x| x.id != monkey_id && x.name == blue_name);
+                let final_name = if !blue_name.is_empty() && !name_conflict {
+                    blue_name.clone()
+                } else {
+                    current_name.clone()
+                };
+                {
+                    let m = st.members.get_mut(&monkey_id).expect("existence checked above");
+                    if !blue_name.is_empty() && !name_conflict { m.name = blue_name.clone(); }
+                    m.admin_status = "active".into(); // restore: clears suspended/failed
+                    m.capabilities = blue_caps.clone();
+                    m.personality = blue_personality.clone();
+                    m.fingerprint_sig = got_sig.clone();
+                    m.credential = cred_hash;
+                }
+                st.write_members()?;
+                let mut note = format!(
+                    "member-replicate: identity {monkey_id} restored on a new harness; credentials reissued, never copied");
+                if name_conflict {
+                    note.push_str(&format!(" (blueprint name '{blue_name}' already held — kept '{final_name}')"));
+                }
+                st.audit("member-replicate", &note)?;
+                drop(st);
+                shared.bump();
+                respond_json(stream, 200, &json!({
+                    "ok": true, "mode": "replicate",
+                    "member_id": monkey_id, "name": final_name,
+                    "credential": cred, "inherited_knowledge": 0,
+                    "lineage": { "monkey_id": monkey_id, "parent_id": blue_parent },
+                    "note": "credential is returned once — store it",
+                }));
+            } else {
+                // CLONE — a NEW monkey.
+                let body_name = body_v.get("name").and_then(|x| x.as_str())
+                    .unwrap_or("").trim().to_string();
+                let parent_name = st.members.get(&monkey_id)
+                    .map(|m| m.name.clone()).unwrap_or_else(|| blue_name.clone());
+                let ts4 = format!("{:04x}", (now_ts() * 1000.0) as u64 % 0x10000);
+                let new_name = if body_name.is_empty() {
+                    format!("{parent_name}-descendant-{ts4}")
+                } else {
+                    body_name.clone()
+                };
+                if st.members.values().any(|m| m.name == new_name) {
+                    err_json(stream, 409, "member name already registered");
+                    return Ok(());
+                }
+                // optional fresh harness binding ("" = the importing admin's
+                // pseudo-harness — rebinding later is an ordinary PATCH/assign)
+                let harness_id = body_v.get("harness_id").and_then(|x| x.as_str())
+                    .unwrap_or("").to_string();
+                if !harness_id.is_empty() && !st.harnesses.contains_key(&harness_id) {
+                    err_json(stream, 400, "unknown harness_id — register the harness first");
+                    return Ok(());
+                }
+                // capability subset for the clone, else the blueprint's
+                let clone_caps: Vec<String> = body_v.get("capabilities").and_then(|x| x.as_array())
+                    .map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect())
+                    .unwrap_or_else(|| blue_caps.clone());
+                let new_mid = new_id("m");
+                let member = Member {
+                    id: new_mid.clone(),
+                    name: new_name.clone(),
+                    description: format!("cloned from {monkey_id} via monkey fingerprint"),
+                    member_type: "native".into(),
+                    harness_id,
+                    model: String::new(),
+                    environment_id: String::new(),
+                    capabilities: clone_caps.clone(),
+                    endpoints: vec![],
+                    presence_self: "registered".into(),
+                    admin_status: String::new(),
+                    credential: cred_hash,
+                    auth_identity: String::new(),
+                    created_at: now_iso(),
+                    last_heartbeat: 0.0,
+                    parent_id: monkey_id.clone(),
+                    fingerprint_sig: got_sig.clone(),
+                    personality: blue_personality.clone(),
+                };
+                st.members.insert(new_mid.clone(), member);
+                // PERMISSION BOUNDARY: the clone starts with ZERO permission
+                // grants — default-deny is the birthright. No rules are
+                // created here; every grant it will ever hold is one the
+                // administrator grants explicitly to this new id.
+                let mut inherited = 0usize;
+                if inherit_knowledge {
+                    // the parent's PRIVATE memory is the parent's mind — only
+                    // collective / project:* items cross the blood-line, each
+                    // copy carrying honest provenance (title, tag, source)
+                    let mut copies = Vec::new();
+                    for k in st.knowledge.values() {
+                        if k.contributed_by != monkey_id { continue; }
+                        if k.access == "private" { continue; }
+                        if !(k.access == "collective" || k.access.starts_with("project:")) { continue; }
+                        let mut c = k.clone();
+                        c.id = new_id("k");
+                        c.title = format!("inherited: {}", k.title);
+                        if !c.tags.iter().any(|t| t == "inherited") { c.tags.push("inherited".into()); }
+                        c.source = format!("fingerprint-inherit:{monkey_id}");
+                        // access preserved (it was collective/project:* anyway);
+                        // contributed_by stays the original contributor
+                        c.supersedes = String::new();
+                        c.verifications = vec![];
+                        c.created_at = now_iso();
+                        c.updated_at = now_iso();
+                        copies.push(c);
+                    }
+                    inherited = copies.len();
+                    for c in copies { st.knowledge.insert(c.id.clone(), c); }
+                }
+                st.write_members()?;
+                if inherited > 0 { st.write_knowledge()?; }
+                let lineage = format!("parent={monkey_id} ('{parent_name}')");
+                st.audit("member-clone", &format!(
+                    "clone '{new_name}' ({new_mid}) minted from the fingerprint of {lineage}; capabilities {}, knowledge inherited: {inherited}; permission grants: 0 (default-deny birthright)",
+                    clone_caps.len()))?;
+                drop(st);
+                shared.bump();
+                respond_json(stream, 200, &json!({
+                    "ok": true, "mode": "clone",
+                    "member_id": new_mid, "name": new_name,
+                    "credential": cred, "inherited_knowledge": inherited,
+                    "lineage": { "monkey_id": new_mid, "parent_id": monkey_id },
+                    "note": "credential is returned once — store it",
+                }));
+            }
         }
         // ---- discovery ----------------------------------------------------
         ("GET", "discovery", "", "") => {

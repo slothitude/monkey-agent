@@ -435,3 +435,103 @@ the ROADMAP ledger.
 | Brain profiles | RESOLVED IN SPEC — §12 defines the profile shape and law; implementation is the next slice (Member.model is deprecated as insufficient) |
 | Credential storage | RESOLVED — §13 supersedes the plaintext compromise (salted hash at rest landed); KDF upgrade named as the remaining security-gate step |
 | Revision history | RESOLVED — this revision block + the rev 3 header |
+
+## 18. Monkey Identity & Fingerprinting (MIF) — identity portability law
+
+*A clone inherits from its parent. It does not become its parent.*
+
+One fingerprint format, two identity outcomes:
+
+- **REPLICATE** — restore the SAME monkey on a new device/harness: same
+  permanent id, identity continuity (its private fabric, groups and rules
+  stay attached), **new credentials issued — never copied**. A revoked
+  monkey cannot be replicated: revocation is the immune system's final
+  word.
+- **CLONE** — a NEW monkey: new permanent id, new cryptographic identity,
+  new credential, own history, **zero permission grants at birth**
+  (default-deny is the birthright), parent lineage recorded. A descendant,
+  never another instance.
+
+### 18.1 The blueprint
+
+`legion-monkey-fingerprint` v1: identity (monkey_id, name, public_key —
+keypairs arrive with MFS v2) · personality · capabilities · appearance ·
+inheritance (parent_id, source_fingerprint) · integrity (algorithm,
+signed_by node-id, signature). Field law: **immutable** (monkey_id,
+lineage), **inheritable** (personality, appearance, specialisation,
+capabilities — revalidated against contracts), **independently generated**
+(id, credentials, keys, permissions, history). Integrity signature v1 =
+sha256 + node salt (same-node verification is cryptographic under this
+scheme); **cross-node fingerprints are refused honestly** until per-member
+keypairs (MFS v2). Credentials NEVER enter a fingerprint — the QR, the
+file, the QR-GIF are transport formats, not authority mechanisms.
+
+### 18.2 Inheritance law
+
+| Component | Default |
+|---|---|
+| Name, monkey id, keys, credentials, permissions | never inherited — new |
+| Avatar, personality, specialisation | inheritable (selected) |
+| Capabilities | selective, **revalidated** |
+| Knowledge | selective, **provenance preserved** (collective/project only) |
+| Private memories, conversations | **never** — the parent's mind is the parent's |
+| Projects, model assignment | new / optional |
+| Parent lineage | recorded, append-only |
+
+Knowledge provenance survives inheritance: inherited items keep their
+original contributor and source, marked `inherited`. The clone operation
+itself is governed by an **inheritance contract** (`monkey.inheritance` —
+a Legion contract, kind relationship) naming parent, child, the inherited
+components, exclusions, approvals and who authorised it. **The inheritance
+contract authorises creation; it does not grant the child its parent's
+authority.**
+
+### 18.3 Lineage & the state machine
+
+The genealogy is **append-only**: {parent_id, child_id, relationship_type,
+inheritance_contract_id, source_fingerprint_hash, created_at, created_by,
+manifest_hash}. A parent cannot rewrite its descendants' histories; a
+descendant may itself become a parent (lineage graph). Clone operations run
+an observable state machine — REQUESTED → INSPECTING → PLANNING →
+AWAITING_APPROVAL → APPROVED → CONSTRUCTING → VALIDATING → REGISTERING →
+ACTIVE, with FAILED/CANCELLED terminals. **A failed or cancelled clone
+never leaves an active or partially authorised member; if an id was
+issued, it is recorded as abandoned, never silently reused.**
+
+### 18.4 Security rules (non-negotiable)
+
+A monkey cannot clone itself into privilege · a parent cannot transfer
+permissions to a child · a clone cannot impersonate its parent · private
+memories require explicit authorisation · credentials and keys are never
+inherited · model selection cannot grant authority · cloning grants no
+collective access by itself · every consequential operation produces
+auditable evidence · the human administrator remains authoritative.
+
+### 18.5 Controlled evolution
+
+When a parent changes, descendants do not silently update. LEGION records
+the change, identifies affected descendants, OFFERS an inheritance update,
+and each descendant evaluates it against its own contracts; accepted
+changes are recorded as new versions. A descendant may reject an update or
+evolve differently. **Controlled inheritance, never automatic
+synchronisation.**
+
+### 18.6 MIF gates
+
+1 fingerprint format → 2 cloning engine → 3 selective inheritance with
+provenance → 4 LEGION integration through the existing assimilation
+contract (independent permissions proven) → 5 QR / QR-GIF distribution
+(mobile HTML bootstrapper; packet reassembly + signature verify + pinned
+harness download; a QR never carries credentials, keys or blindly-run
+code) → 6 lineage browsing, controlled updates, descendant management.
+Acceptance = the twelve tests: distinct id · distinct key identity ·
+parent unchanged · selective inheritance correct · excluded memories and
+credentials absent · provenance survives · no parent permissions ·
+independent auth + communication · QR restore recognises the original ·
+QR clone creates new identity · lineage verifiable after both evolve ·
+failed cloning creates no unauthorised active member.
+
+*v1 surface ships as `/v1/members/{id}/fingerprint` (export),
+`/v1/members/import` (replicate | clone) and `/v1/members/{id}/lineage`;
+the `/v1/monkeys/*` namespace is the evolution target behind the same
+authority.*

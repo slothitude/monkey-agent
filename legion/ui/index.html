@@ -115,6 +115,11 @@
   .feed .t{color:var(--faint); font-size:11px; min-width:130px}
   .cred{margin:10px 0; padding:10px 14px; background:var(--em-ink); border:1px solid var(--em-dim);
         border-radius:8px; color:#c9ffe8; display:none; font-family:ui-monospace,monospace; font-size:12px}
+  /* MFS scanner: credential-once warn box + wrapped blueprint JSON */
+  .warnbox{margin:10px 0; padding:10px 14px; background:#3a2f1c; border:1px solid var(--amber);
+           border-radius:8px; color:#ffe9c2; display:none; font-family:ui-monospace,monospace; font-size:12px}
+  .fpjson{white-space:pre-wrap; word-break:break-all; max-height:260px; overflow:auto;
+          margin:6px 0; color:var(--dim)}
   .search{background:var(--panel2); border:1px solid var(--line); color:var(--text);
           border-radius:7px; padding:7px 10px; width:240px; font-size:12px}
   .err{color:var(--red); font-size:12px; margin-top:6px; min-height:15px}
@@ -673,6 +678,7 @@ const views = {
         ${m.admin_status ? `<span class="pill ${presClass(m.admin_status)}">${esc(m.admin_status)}</span>` : '<span class="pill online">in good standing</span>'}
       </summary><div class="dbody">
         <div class="cand">identity — <span class="mono">${esc(m.id)}</span> ${m.description ? "· " + esc(m.description) : ""}</div>
+        ${m.parent_id ? `<div class="cand">lineage — child of <span class="mono">${esc(m.parent_id)}</span>${m.fingerprint_sig ? ` · fingerprint <span class="mono" title="${esc(m.fingerprint_sig)}">${esc(String(m.fingerprint_sig).slice(0, 12))}…</span>` : ""}</div>` : ""}
         <div class="cand">brain — model <span class="mono">${esc(m.model || "—")}</span> under harness ${esc(m.harness_name || m.harness_id || "—")}</div>
         <div class="cand">presence — ${pres(m.presence)} · endpoints <span class="mono">${esc((m.endpoints||[]).join(", ") || "—")}</span></div>
         <div class="cand">capabilities — ${pills(m.capabilities) || '<span class="pill">none listed</span>'}</div>
@@ -680,9 +686,11 @@ const views = {
         ${past.length ? `<div class="cand">recently finished — ${past.map(t => esc(t.title)).join(" · ")}</div>` : ""}
         <div class="row-actions" style="margin-top:8px">
           <button class="btn ghost" onclick="hb('${m.id}')">hb</button>
+          <button class="btn ghost" onclick="showFingerprint('${m.id}')">fingerprint</button>
           ${m.admin_status ? `<button class="btn" onclick="revive('${m.id}')">revive</button>`
                            : `<button class="btn danger" onclick="suspend('${m.id}')">suspend</button>`}
         </div>
+        <div class="cred" id="fp_${esc(m.id)}"></div>
       </div></details>`;
     }).join("") || '<div class="empty">no members match</div>'
       : `<div class="empty">${esc(authNote(discR.status))}</div>`;
@@ -708,6 +716,16 @@ const views = {
         <div class="err" id="dirErr"></div>
       </div></details>
       <details class="drawer"><summary>Governance &amp; bodies — harnesses · environments · permissions</summary><div class="dbody">
+        <h3>Import blueprint <span class="mono">monkey fingerprinting — replicate the same monkey, or clone a new one</span></h3>
+        <form onsubmit="return false">
+          <label style="width:100%">Blueprint JSON<textarea id="fpPaste" placeholder='{"format":"legion-monkey-fingerprint","version":1,…}' style="width:100%;min-height:110px;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:7px;padding:7px 9px;font-size:12px;font-family:ui-monospace,monospace"></textarea></label>
+          <label>Mode<select id="fpMode"><option value="replicate">Replicate existing</option><option value="clone">Clone new</option></select></label>
+          <label>Name (clone)<input id="fpName" placeholder="descendant name"></label>
+          <label>Inherit knowledge (clone)<input type="checkbox" id="fpInherit" style="min-width:auto;width:auto"></label>
+          <button class="btn" onclick="importFingerprint()">Scan &amp; import</button>
+        </form>
+        <div class="err" id="fpErr"></div>
+        <div id="fpScan"></div>
         <h3>Harnesses <span class="mono">the AI users — identity &amp; authority</span></h3>
         <table><tr><th>Online</th><th>Name</th><th>Host</th><th>Endpoint</th><th>Status</th><th>Members</th><th>Last heartbeat</th></tr>
         ${(hR.ok ? hR.items : []).map(h => `<tr>
@@ -1010,6 +1028,62 @@ async function registerHarness() {
     box.textContent = "harness credential (once!): " + data.credential;
     refresh();
   } catch (e) { note("#hErr", degradeMsg(e)); }
+}
+// ---------------- monkey fingerprinting (MFS v1) — scanner ----------------
+// One format, two outcomes: REPLICATE restores the SAME monkey (same id,
+// NEW credentials — never copied); CLONE mints a NEW monkey with its own
+// default-deny boundary. Carriers: file · QR · QR-GIF · video — v1 ships
+// the file/token lane.
+async function showFingerprint(id) {
+  const box = document.getElementById("fp_" + id);
+  if (!box) return;
+  const r = await api("GET", `/v1/members/${id}/fingerprint`, undefined, true);
+  if (!r.ok) { box.style.display = "block"; box.textContent = "✗ " + errOf(r); return; }
+  const fp = r.data || {};
+  const json = JSON.stringify(fp, null, 2);
+  box.style.display = "block";
+  box.dataset.json = json;
+  box.innerHTML = `<div>fingerprint — ${esc((fp.identity || {}).name || id)}`
+    + ` · ${esc((fp.integrity || {}).algorithm || "")}`
+    + ` · signed_by ${esc((fp.integrity || {}).signed_by || "—")}</div>`
+    + `<div class="fpjson">${esc(json)}</div>`
+    + `<div class="row-actions"><button class="btn ghost" onclick="copyFingerprint('${esc(id)}')">copy</button></div>`
+    + `<div class="cand">carriers: file · QR · QR-GIF · video — v1 ships the file/token lane</div>`;
+}
+function copyFingerprint(id) {
+  const box = document.getElementById("fp_" + id);
+  if (box && navigator.clipboard) navigator.clipboard.writeText(box.dataset.json || "").catch(() => { });
+}
+async function importFingerprint() {
+  const err = $("#fpErr"), out = $("#fpScan");
+  if (err) err.textContent = "";
+  let fp = null;
+  try { fp = JSON.parse($("#fpPaste").value); }
+  catch (e) { if (err) err.textContent = "blueprint is not valid JSON"; return; }
+  const body = { fingerprint: fp, mode: $("#fpMode").value, inherit_knowledge: $("#fpInherit").checked };
+  if ($("#fpName").value.trim()) body.name = $("#fpName").value.trim();
+  // raw=true: kernel refusals (403/409) surface verbatim inline, never paraphrased
+  const r = await api("POST", "/v1/members/import", body, true);
+  if (!r.ok) {
+    if (out) out.innerHTML = "";
+    if (err) err.textContent = errOf(r);
+    return;
+  }
+  const d = r.data || {};
+  const lin = d.lineage || {};
+  const modeLine = d.mode === "replicate"
+    ? "REPLICATE — same monkey restored on this node; credentials reissued, never copied"
+    : "CLONE — new monkey minted · child of " + esc(lin.parent_id || "—")
+      + " · zero permission grants (default-deny birthright)";
+  if (out) out.innerHTML = `
+    <div class="cred" style="display:block">
+      <div>🧬 <b>${esc(d.name || d.member_id)}</b> — Fingerprint verified</div>
+      <div class="obj">${esc(modeLine)}</div>
+      <div class="cand">member id — <span class="mono">${esc(d.member_id)}</span> · mode ${esc(d.mode || "")} · inherited knowledge ${esc(String(d.inherited_knowledge ?? 0))}</div>
+      <div class="cand">lineage — <span class="mono">${esc(lin.monkey_id || d.member_id)}</span>${lin.parent_id ? ` · child of <span class="mono">${esc(lin.parent_id)}</span>` : ""}</div>
+      <div class="warnbox" style="display:block">credential (shown ONCE — copied? it will never be shown again): <b>${esc(d.credential || "")}</b></div>
+    </div>`;
+  refresh();
 }
 async function suspend(id) { try { await api("POST", `/v1/members/${id}/suspend`, {}); refresh(); } catch (e) { alert(degradeMsg(e)); } }
 async function revive(id) { try { await api("POST", `/v1/members/${id}/revive`, {}); refresh(); } catch (e) { alert(degradeMsg(e)); } }

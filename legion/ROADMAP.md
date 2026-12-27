@@ -147,6 +147,13 @@ propose; a deterministic kernel decides; the ledger records.**
 - [ ] 8.5 Evidence ledger unification — one tamper-evident chain across proposals, authorisations, actions, outcomes, verification (Executive deliberations + contract events + task outcomes); chain verified on restart | every decision has evidence
 - [ ] 8.6 Constitution — the governing contracts themselves (identity law, default-deny, approval gates) become contracts subject to their own rules; learning may propose constitutional changes but only the approval process may enact them | nothing — not even Legion — is above its own rules
 
+## PHASE 9 — the portable monkey (owner canon: VISION §10 + the MFS mandate)
+
+- [~] 9.1 Godot bridge — the motor-system contract: a member-daemon (`bridge_godot.py`) with hands in Godot; receives a delegated build task, generates the full project, verifies with the REAL engine (headless import + run truth lines + zero script errors), completes the task with evidence. First live objective: **"pinball 3d adventure game"** | the collective builds things
+- [~] 9.2 Monkey Fingerprinting System — one versioned blueprint format (`legion-monkey-fingerprint` v1: identity/personality/capabilities/appearance/inheritance/integrity), two operations: **REPLICATE** (same permanent id, new credentials — never copied, identity continuity incl. private fabric) and **CLONE** (new permanent id, inherits selected traits + optional collective/project knowledge — never private memory, zero-grant default-deny birthright, lineage recorded) | every monkey portable: file · QR · QR-GIF · video carriers ride the same format
+- [ ] 9.3 Brain profiles — Member brain-profile {primary, alternatives, mode, interface, fallback policy} replacing the insufficient single `model` field; assignment changes contract-governed; `GET /v1/bigllm/models` honest proxy when `LEGION_BIGLLM_URL` is configured (Big-LLM stays an EXTERNAL gateway — integrated, never absorbed) | models are interchangeable resources
+- [ ] 9.4 Model trust profiles + Model Development Education as a testable catalogue capability; local-preferred, Claude-optional-not-preferred (owner policy on record) | Legion's preferences come from demonstrated performance, not provider reputation
+
 ---
 
 ## THE MVP CHECKLIST (spec §44) — running score

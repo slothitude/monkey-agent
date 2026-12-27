@@ -1,0 +1,126 @@
+[
+  {
+    "id": "k-d084bcfa7781394b-cf3cb9d0-bcfa",
+    "title": "collective lore B 1798384350",
+    "content": "shared runner notes of the run",
+    "kind": "fact",
+    "contributed_by": "m-d71f84ec6870f845-cc6c04a4-84ec",
+    "source": "member:m-d71f84ec6870f845-cc6c04a4-84ec",
+    "confidence": 0.5,
+    "tags": [
+      "lore"
+    ],
+    "status": "active",
+    "access": "collective",
+    "supersedes": "",
+    "verifications": [],
+    "created_at": "2026-12-27T15:12:30Z",
+    "updated_at": "2026-12-27T15:12:30Z"
+  },
+  {
+    "id": "k-d47ad28b746423ba-d4e22b04-d28b",
+    "title": "inherited: post-replicate thought 1798384350",
+    "content": "same monkey, new harness, new credentials",
+    "kind": "fact",
+    "contributed_by": "m-d71f84ec6870f845-cc6c04a4-84ec",
+    "source": "fingerprint-inherit:m-d71f84ec6870f845-cc6c04a4-84ec",
+    "confidence": 0.5,
+    "tags": [
+      "inherited"
+    ],
+    "status": "active",
+    "access": "collective",
+    "supersedes": "",
+    "verifications": [],
+    "created_at": "2026-12-27T15:12:30Z",
+    "updated_at": "2026-12-27T15:12:30Z"
+  },
+  {
+    "id": "k-d717741761c940a6-ce4f814c-7417",
+    "title": "collective lore A 1798384350",
+    "content": "shared playbook of the run",
+    "kind": "fact",
+    "contributed_by": "m-d71f84ec6870f845-cc6c04a4-84ec",
+    "source": "member:m-d71f84ec6870f845-cc6c04a4-84ec",
+    "confidence": 0.5,
+    "tags": [
+      "lore"
+    ],
+    "status": "active",
+    "access": "collective",
+    "supersedes": "",
+    "verifications": [],
+    "created_at": "2026-12-27T15:12:30Z",
+    "updated_at": "2026-12-27T15:12:30Z"
+  },
+  {
+    "id": "k-d72bf29c010bd162-d2bc7b7c-f29c",
+    "title": "post-replicate thought 1798384350",
+    "content": "same monkey, new harness, new credentials",
+    "kind": "fact",
+    "contributed_by": "m-d71f84ec6870f845-cc6c04a4-84ec",
+    "source": "member:m-d71f84ec6870f845-cc6c04a4-84ec",
+    "confidence": 0.5,
+    "tags": [],
+    "status": "active",
+    "access": "collective",
+    "supersedes": "",
+    "verifications": [],
+    "created_at": "2026-12-27T15:12:30Z",
+    "updated_at": "2026-12-27T15:12:30Z"
+  },
+  {
+    "id": "k-d7fdc61a459b7e11-d4e20ee4-c61a",
+    "title": "inherited: collective lore B 1798384350",
+    "content": "shared runner notes of the run",
+    "kind": "fact",
+    "contributed_by": "m-d71f84ec6870f845-cc6c04a4-84ec",
+    "source": "fingerprint-inherit:m-d71f84ec6870f845-cc6c04a4-84ec",
+    "confidence": 0.5,
+    "tags": [
+      "lore",
+      "inherited"
+    ],
+    "status": "active",
+    "access": "collective",
+    "supersedes": "",
+    "verifications": [],
+    "created_at": "2026-12-27T15:12:30Z",
+    "updated_at": "2026-12-27T15:12:30Z"
+  },
+  {
+    "id": "k-d7bd40638e5bba67-d4e21fb0-4063",
+    "title": "inherited: collective lore A 1798384350",
+    "content": "shared playbook of the run",
+    "kind": "fact",
+    "contributed_by": "m-d71f84ec6870f845-cc6c04a4-84ec",
+    "source": "fingerprint-inherit:m-d71f84ec6870f845-cc6c04a4-84ec",
+    "confidence": 0.5,
+    "tags": [
+      "lore",
+      "inherited"
+    ],
+    "status": "active",
+    "access": "collective",
+    "supersedes": "",
+    "verifications": [],
+    "created_at": "2026-12-27T15:12:30Z",
+    "updated_at": "2026-12-27T15:12:30Z"
+  },
+  {
+    "id": "k-d0d6b8b02a2a9686-cf763700-b8b0",
+    "title": "private mind 1798384350",
+    "content": "the parent's private memory is the parent's mind",
+    "kind": "fact",
+    "contributed_by": "m-d71f84ec6870f845-cc6c04a4-84ec",
+    "source": "member:m-d71f84ec6870f845-cc6c04a4-84ec",
+    "confidence": 0.5,
+    "tags": [],
+    "status": "active",
+    "access": "private",
+    "supersedes": "",
+    "verifications": [],
+    "created_at": "2026-12-27T15:12:30Z",
+    "updated_at": "2026-12-27T15:12:30Z"
+  }
+]
