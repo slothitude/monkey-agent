@@ -30,3 +30,11 @@ shots/
 stderr.txt
 stdin.txt
 stdout.txt
+
+docintel/venv/
+docintel/models/
+docintel/dist/
+docintel/tmp/
+docintel/records/
+docintel/build/
+docintel/docintel_exe_build/
