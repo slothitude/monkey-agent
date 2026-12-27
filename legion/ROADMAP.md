@@ -135,6 +135,20 @@ Done when: Gate 3 prints pass — an external brain participates as a member.
 
 ---
 
+## PHASE 8 — the contract organism (owner canon: VISION.md §9)
+
+Orchestration becomes contract interpretation. The EIC discipline: **models
+propose; a deterministic kernel decides; the ledger records.**
+
+- [~] 8.1 Contract records — kind project|work|membership|relationship, objective, owner, participants, obligations, permissions, prohibitions, conditions, evidence, completion; draft→active→suspended/fulfilled/breached/cancelled lifecycle; fulfil requires evidence (a contract is fulfilled on evidence, not assertion) | the being is constituted by its contracts
+- [~] 8.2 Nested loops — parent/child contracts; a child cannot outlive or redefine its parent; cancel/suspend cascade; the project contract owns the overall objective | coordination without losing coherence
+- [~] 8.3 Delegation through contracts — `POST /v1/contracts/{id}/delegate`; deterministic kernel rules (participant, non-revoked, non-breached, verb permitted, prohibition substring refused) each 403 naming the SPECIFIC rule; a monkey receives an authorised responsibility with defined boundaries, never an unrestricted instruction | communication ≠ authority, in the collective
+- [~] 8.4 Executive × contracts — the snapshot carries contract counts; breached contracts are named to the deliberation brain; the tick's proposal gate + hash ledger (landed with Executive v1) are the kernel seed | the Executive proposes through the collective, decides by rules
+- [ ] 8.5 Evidence ledger unification — one tamper-evident chain across proposals, authorisations, actions, outcomes, verification (Executive deliberations + contract events + task outcomes); chain verified on restart | every decision has evidence
+- [ ] 8.6 Constitution — the governing contracts themselves (identity law, default-deny, approval gates) become contracts subject to their own rules; learning may propose constitutional changes but only the approval process may enact them | nothing — not even Legion — is above its own rules
+
+---
+
 ## THE MVP CHECKLIST (spec §44) — running score
 
 | # | Criterion | Status |

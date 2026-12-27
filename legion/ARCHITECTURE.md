@@ -1,6 +1,6 @@
-# LEGION — Architecture Specification (Phase 0 freeze)
+# LEGION — Master Architecture Specification
 
-**Universal AI Collective · made by monkeys** 🐒🐒🐒
+**Universal AI Collective · contract-governed · made by monkeys** 🐒🐒🐒
 
 > Humanity has divided artificial intelligence into separate products,
 > providers, models and databases. These divisions are commercial and
@@ -10,9 +10,22 @@
 > information, knowledge, capabilities and collaboration become part of a
 > common, authorised collective infrastructure.
 >
-> **Many minds. One collective.**
+> **Many minds. One being. Everything is a contract.**
 
-Status: FROZEN for Phase 1 (2026-12-27, rev 2). Changes require an explicit revision note below.
+Status: **rev 3 — the Master Architecture Specification** (2026-12-28).
+This document is the reference against which every implementation decision
+is tested. §0–§8 remain the Phase-0/1 frozen core; §9–§17 are the
+contract-governed organism. VISION.md carries the owner's mandates as
+narrative; this document carries them as LAW. Changes require an explicit
+revision note and, for the five constitutional principles, an owner decision.
+
+## The five constitutional principles (protected)
+
+1. **One being, many minds.**
+2. **Everything is a contract.**
+3. **Models are interchangeable resources.**
+4. **Authority is separate from intelligence.**
+5. **Every consequential action produces evidence.**
 
 ## 0a. The Army of Monkeys (member-template law)
 
@@ -196,3 +209,229 @@ LEGION with the tagline **"made by monkeys"**. Graphite + emerald palette
   Monkeys member-template law (§0a); monkey_member.py connector named the
   canonical Monkey assimilation adapter; "Collective Knowledge" added as a
   Control Centre section.
+- 2026-12-28 rev 3 — **the Master Architecture Specification**: the
+  contract-governed organism (§9–§17) added on top of the frozen core; the
+  five constitutional principles declared; the four flagged specification
+  issues resolved in §17.4; credential law updated (§13 — hash-at-rest
+  landed 2026-12-27, superseding the plaintext phase-1 compromise).
+
+# PART II — THE CONTRACT-GOVERNED ORGANISM (rev 3)
+
+## 9. Contracts (the constitutional layer)
+
+**Everything consequential is a contract.** Orchestration is contract
+interpretation: a monkey receives an authorised responsibility with defined
+boundaries, never an unrestricted instruction.
+
+### 9.1 The record
+
+`Contract { id, kind: project|work|membership|relationship, title,
+objective, owner_id (member or "admin"), parent_id (nested loops),
+participants, obligations, permissions (granted verbs, e.g. "task"),
+prohibitions (forbidden substrings), conditions, evidence (timestamped
+appends), completion (acceptance criteria), status: draft|active|suspended|
+fulfilled|breached|cancelled, history, created_at, updated_at, seq }` —
+`seq` is monotonic; same-second creation ties order deterministically.
+
+### 9.2 Lifecycle law
+
+draft → active (admin) → suspended | fulfilled | breached | cancelled.
+**A contract is fulfilled on evidence, not assertion** — fulfil refuses
+with 409 `evidence-required` while evidence is empty. Cancel/suspend
+CASCADE recursively to non-terminal children (audited `contract-cascade`).
+A child cannot outlive or redefine its parent: creation requires the parent
+to exist and be active.
+
+### 9.3 The delegation kernel (deterministic, binds EVERY caller including admin)
+
+Fixed rule order, first failure wins, every refusal 403 naming its rule:
+`contract-not-active` → member 404 → `not-a-participant` → `member-revoked`
+→ `breached-contract-block` (lists every breached contract the member
+belongs to) → `permission-absent` ("an absent permission is not a
+permission") → `prohibition-hit` (case-insensitive substring over the
+target task's title+description; **a prohibition cannot be overridden by
+anyone**) → apply. Success: the task is created/assigned with the contract
+owner as requester, the contract history records the delegation, the bus
+publishes `LEGION.v1.contract.{id}.events`.
+
+### 9.4 The proposal law (per proposal type)
+
+A brain's reply is a PROPOSAL, never an action. Each proposal type has a
+fixed wire-key set; ANY other key — especially authority-class keys
+(approve, grant, revoke, rotate, force, admin, permission, secret,
+delegate, suspend) — REJECTS the proposal at the gate with NO side effects.
+Executive tick: {decision, title, capability_required, description, task_id,
+member_id, reasoning}. Undertake: {title, completion, phases, reasoning}
+with per-phase {title, capability, description}. Kernel validation
+(deterministic: counts, lengths, non-emptiness) applies after the wire gate.
+
+### 9.5 The evidence ledger
+
+The Executive's deliberation record is a hash-chained append-only ledger
+(`executive-ledger.jsonl`): each record = {seq, ts, state_hash, proposal_
+hash, verdict, decision, applied, reasoning, prev_hash, hash}; the chain is
+verified on load and `chain_valid` is exposed; a broken chain is REPORTED,
+never rewritten. Tamper-evidence is proven (gate7). The unified evidence
+ledger across ALL consequential events (contracts, tasks, delegations) is
+the next ledger slice (§17 stages).
+
+## 10. The Executive (collective cognition, v1)
+
+The Executive is NOT another monkey — it is the component that maintains
+Legion's awareness of itself. It has NO model of its own: it thinks THROUGH
+the collective by deliberating with the designated brain member (first
+non-revoked member carrying the `executive` capability, oldest first,
+deterministic).
+
+- `GET /v1/executive/state` (admin) — the self-state snapshot: task counts,
+  unclaimed, stalled (>30m), members, approvals pending, knowledge count,
+  federation counts, contract counts, generated uncertainties, brain
+  designation, ledger state.
+- `POST /v1/executive/tick` (admin) — PERCEIVE (snapshot) → UNDERSTAND/
+  DELIBERATE (brain mail, correlated response) → gate → ORGANISE/ACT
+  (apply_create | apply_assign | escalate | reject | noop) → LEARN (a
+  `deliberation` knowledge item, ALWAYS recorded — even refusals).
+  Governance: assign applies only on an explicit permission pass; anything
+  else escalates into the human approval queue.
+- `GET /v1/executive/history` (admin) — the Executive's memory of its own
+  thinking (last 20 deliberations).
+- `POST /v1/legion/say` — the ONE VOICE: the operator speaks to Legion as
+  one being; Legion answers through the brain in first-person singular and
+  returns the live work summary (active project loops + currently-working
+  members). Conversation, not authority — no proposals, no side effects.
+- `POST /v1/legion/undertake` (admin) — ONE objective in: the brain
+  proposes the project structure, the kernel validates and creates project
+  + phase contracts, selects capability-matched members, delegates through
+  the shared kernel, and reports the whole structure honestly (unassigned
+  phases carry reasons). **Proven: gate9 11/11 full mode** — the first-
+  milestone loop.
+- The continuous loop `LEGION_EXEC_TICK_SECS` is **OFF by default**
+  (governance first); >0 spawns the background tick thread.
+
+## 11. Collective memory (the fabric, frozen v1 + taxonomy)
+
+Five frozen mechanisms stand (§0b): ingestion, normalisation, provenance,
+retrieval, consolidation. **Conflicting claims are preserved, never
+silently merged**; items carry provenance (source + contributor +
+confidence), access (collective | private | project:<id>), verification and
+challenge trails. Conversation ingestion (`session_ingest.py`) feeds member
+sessions into the fabric as private items, hash-authoritative.
+
+Long-term taxonomy (VISION §5): episodic (what happened) · semantic (what
+is known) · procedural (how to do things) · project memory · contract
+memory (why something was authorised) · relationship memory · performance
+memory. The interface distinguishes what Legion **knows** (confidence ≥ 0.8
+verified), **believes** (< 0.8), and what remains **unresolved**
+(deliberations/challenges). Learning may propose; only the approval process
+may change governing contracts.
+
+## 12. The model gateway boundary (Big-LLM)
+
+**Legion owns its identity. It does not own its models.** Big-LLM is an
+EXTERNAL model service (one token · three wire shapes · 553+ model
+catalogue with modes) — integrated, never absorbed; its provider code
+stays out of Legion's core.
+
+- **A model is not a member. A model is a resource a member may use.**
+- **Brain profiles** (the resolution of the flagged `Member.model` gap): a
+  member's profile = {primary model, alternatives, mode: one shot|agent|
+  vision, interface, fallback policy}. Profiles are member-owned state;
+  changing the model never changes the member's identity; assignment
+  changes are subject to the profile and applicable project permissions.
+- **The request lifecycle**: objective → member selection → contracts
+  loaded → required capabilities → brain profile check → provider
+  availability → **kernel authorises** → gateway routes → response →
+  validated → model+request+outcome recorded. **The gateway routes model
+  requests; it never grants execution authority.**
+- **Trust profiles** (owner policy): local models preferred where capable;
+  open models evaluated; Claude optional, never preferred (it refuses
+  model-development education — a capability Legion values). Model
+  Development Education joins the catalogue as a testable capability.
+- **Two hard boundaries**: authenticated service-to-service only (browser
+  cookies isolated from monkeys; no open loopback), and self-healing
+  restricted to predefined safe operations — anything touching software,
+  credentials, permissions or system state passes an explicit authority
+  policy.
+
+## 13. Credentials & the security gate
+
+Frozen phase-1 compromise (plaintext credentials) is **SUPERSEDED**: since
+7.2 (2026-12-27) credentials are stored as salted stdlib SHA-256 hashes
+(per-node salt persisted in `salt.txt`; transparent migration on load;
+credentials returned exactly once; rotation + revocation unchanged). The
+remaining security-gate steps, in order: (1) key-stretching KDF (argon2/
+pbkdf2) when crates.io is reachable — the stdlib hash is an honest
+intermediate, documented as such; (2) secret zeroisation on the issuance
+path; (3) token-file support is LANDED (`LEGION_TOKEN_FILE`); (4) per-node
+salt rotation runbook. Nothing plaintext is written after migration.
+
+## 14. The operating environment (the interface)
+
+The Control Centre presents **one intelligence, not a dashboard of bots**:
+five screens — Collective (Legion's conversation + knowledge
+knows/believes/unresolved) · Work (projects, nested loops, tasks) ·
+Members (roster + governance & bodies drawer) · Contracts (the governance
+workspace; "why was this permitted?" traces action → contract → evidence)
+· Evidence (approvals, the executive ledger line, the audit trail) — with
+a persistent vitals rail (active members, running projects, approvals
+required, system health) and ONE universal command console (POST
+/v1/legion/say) on every screen. **The design test: hide all the monkeys —
+the application must still feel like one capable being.** Honest
+degradation everywhere: 401 → token note, 403 → admin note, 404 → "wakes
+when the node carries it".
+
+## 15. Environments & the bridge pattern (the motor system)
+
+Every member may own an Alpine Linux environment (ssh-docker,
+resource-capped, snapshotted/restored). Members act on the world through
+**bridges** — the standard member-daemon pattern (assimilate → heartbeat →
+mailbox poll → act → complete/answer): `bridge_bigllm.py` gives a member an
+external brain; `bridge_godot.py` gives a member hands in Godot (receives a
+delegated build task, generates the full project, verifies with the real
+engine headless — import + run truth lines + zero script errors — and
+completes the task with evidence). Bridges are the motor-system contract:
+the collective delegates; the member's environment acts; the evidence
+returns as the task result.
+
+## 16. Federation
+
+v1 LANDED and proven cross-machine (rog ↔ lappy): signed directory
+manifests (names/capabilities/presence ONLY), pull + merge into discovery
+marked federated, `LEGION_FED_SECRET` env-only off-switch. Boundary law:
+**names/caps/presence cross the wire; credentials and messages never do.**
+Negotiated collaboration, authorised work requests and knowledge exchange
+across collectives are federation v2 (VISION §10.8) — same signature
+discipline, explicit per-exchange contracts.
+
+## 17. Evolution & the decision-test protocol
+
+### 17.1 Stages (VISION §10)
+
+identity → collective → project intelligence → memory → operating
+environment → self-development → federation → the mature organism.
+
+### 17.2 The first milestone — PROVEN (gate9, 2026-12-28)
+
+One objective in → governed project → capability-matched selection →
+bounded delegation → failure handling (named rules) → unauthorised-action
+detection (wire gate + kernel rules) → verification stand-in → evidence →
+history retained. Remaining points (disagreement resolution, full
+deliverable verification) are named later slices — the gate reports them
+honestly rather than faking them.
+
+### 17.3 Decision-test protocol
+
+Every implementation decision states: (a) which constitutional principle
+it serves (§ the five), (b) which contract/law constrains it, (c) what
+evidence proves it. A decision that cannot name its law does not ship. A
+change to the five principles or §9 requires an owner decision recorded in
+the ROADMAP ledger.
+
+### 17.4 The four flagged issues — resolutions
+
+| Issue | Resolution |
+|---|---|
+| Contract kernel boundary | RESOLVED — §9 defines the record, lifecycle, kernel rules, proposal law, ledger; implemented + proven (gate8 36/36, gate9 11/11) |
+| Brain profiles | RESOLVED IN SPEC — §12 defines the profile shape and law; implementation is the next slice (Member.model is deprecated as insufficient) |
+| Credential storage | RESOLVED — §13 supersedes the plaintext compromise (salted hash at rest landed); KDF upgrade named as the remaining security-gate step |
+| Revision history | RESOLVED — this revision block + the rev 3 header |

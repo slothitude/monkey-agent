@@ -227,3 +227,189 @@ silently change its governing contracts** — a constitutional change passes
 the approval process.
 
 **Many minds. One collective. Everything is a contract.**
+
+## 10. The long-term vision — ten layers (owner canon, third mandate)
+
+The ultimate version: **a persistent, contract-governed collective
+intelligence that can operate, manage projects, build things, maintain
+systems, learn from experience and coordinate other intelligences — while
+remaining one coherent entity.** Not a collection of chatbots. Not a
+collection of autonomous agents. One being with many minds, specialised
+capabilities, a shared history, defined authority and the ability to act in
+the world.
+
+1. **One identity: Legion** — constitution, purpose, history, personality,
+   memory, responsibilities, owner relationship, record of decisions. You
+   don't manage agents; you talk to Legion. Legion explains its decisions,
+   acknowledges uncertainty, admits failures, accounts for its actions.
+   **Legion is the entity. The monkeys are its members.**
+2. **A living collective of specialised intelligences** — engineering,
+   research, architecture, mathematics, operations, finance, design,
+   security, testing, administration, physical-world control. A capability
+   may come from a 4B local model, a cloud model, a deterministic program
+   or a human — Legion cares whether it is appropriate, available,
+   authorised and reliable. Dynamic formation: temporary working
+   collectives assemble around an objective and dissolve back to
+   availability; identities and histories persist.
+3. **Everything is a contract** — Legion's whole world described through
+   contracts: identity, owner relationship, membership, brain, capability,
+   tool, project, delegation, relationship, knowledge, environment,
+   federation. The deterministic kernel remains the authority boundary.
+   **Legion should never be able to talk itself into having authority it
+   was not given.**
+4. **Project management intelligence** — one objective → project contract →
+   subordinate contracts → nested loops → member selection → authorised
+   delegation → monitoring → conflict resolution → verification → evidence
+   → approval → record. Legion owns the overall objective; monkeys own
+   bounded responsibilities; a child cannot silently change the parent's
+   objective. Projects are persistent — Legion remembers where each stands.
+5. **Collective memory and learning** — episodic, semantic, procedural,
+   project, contract, relationship and performance memory; conflicting
+   claims preserved; verified facts / unverified claims / opinions /
+   hypotheses / superseded / failed attempts distinguished. Learning
+   improves decisions but never silently rewrites governing contracts: the
+   operating loop and the learning loop remain separate.
+6. **Self-development** — Legion may identify a missing capability, design
+   and build the tool or the specialist in an isolated environment, test it,
+   and REQUEST authorisation. Self-improvement must not modify the
+   constitution or bypass authority boundaries.
+7. **Physical and digital environments** — computers, servers, development
+   environments, creative environments, business systems, robotics,
+   industrial systems, other AI systems — each with its own contract and
+   permissions. A monkey that can write code is not automatically able to
+   deploy it.
+8. **Federation** — independent collectives negotiate defined
+   collaborations; they exchange signed identities, capabilities,
+   availability and authorised work requests — never private conversations,
+   credentials or unrestricted access. A network of independently governed
+   intelligences, not one giant agent network.
+9. **The interface as operating environment** — Collective / Work / Members
+   / Contracts / Knowledge / Evidence / Environments / Federation /
+   Observatory: conversation, operational, structural, historical and live
+   views into the same intelligence.
+10. **The persistent collective being** — identity and continuity live in
+    contracts, persistent state, relationships, history and verified
+    knowledge. Models, hardware, monkeys and environments may all change;
+    the being remains.
+
+### Evolution stages
+
+1 identity → 2 collective → 3 project intelligence → 4 memory →
+5 operating environment → 6 self-development → 7 federation →
+8 the mature organism.
+
+### The first milestone (the concrete gate)
+
+**Legion must be able to receive one objective, understand it, create a
+contract-governed project, select monkeys, delegate work, monitor
+execution, verify the result and report back as one entity.** The ten-point
+test: own the objective · create a valid project structure · select suitable
+workers · delegate bounded work · handle a worker failure · resolve a
+disagreement · detect an unauthorised action · verify the deliverable ·
+present the evidence · retain the project's history.
+
+### The constitution preamble
+
+> **Legion is one collective intelligence, composed of independently
+> identifiable members, governed by contracts and united by a persistent
+> identity, shared purpose and accountable history.**
+>
+> Its intelligence may be distributed. Its responsibilities are defined. Its
+> authority is explicit. Its actions produce evidence. Its knowledge grows
+> through experience. Its laws cannot be silently rewritten by the
+> intelligence they govern.
+
+**Many minds. One being. Everything is a contract.**
+
+One identity. Many capabilities. A shared purpose. Accountable action.
+
+*The most important thing to protect is Legion's identity and continuity.
+Build the persistent collective first; let its capabilities grow around
+that foundation.*
+
+## 11. Big-LLM — the model-access gateway (owner canon, fourth mandate)
+
+**Big-LLM is the model-access and inference gateway for Legion's monkeys**:
+one consistent way to reach a large, changing population of models without
+every monkey understanding every provider's API. The separation of
+responsibilities:
+
+- **Legion** is the collective intelligence.
+- **Monkeys** are independently identifiable workers.
+- **Big-LLM** is the model connectivity layer — one token, three wire
+  formats (Anthropic/OpenAI/US1-compatible), the model catalogue, browser
+  lanes, API organs, local engines.
+- **Models** are replaceable cognitive resources.
+- **Everything Is a Contract** governs identity, capability, authority and
+  permitted use.
+
+### Monkey vs model — the distinction enforced everywhere
+
+| Monkey | Model |
+|---|---|
+| persistent identity | replaceable |
+| has a role | has technical capabilities |
+| has responsibilities | generates responses |
+| has membership contracts | has provider terms and access constraints |
+| has work history | has request history |
+| owns a working context | receives an authorised request |
+
+**A model is not a member of Legion. A model is a resource a member can
+use.** The same monkey can move between models without losing its memory,
+identity, responsibilities or contractual obligations.
+
+### Brain profiles
+
+A monkey owns a **Brain Profile**: primary model, alternatives, the mode it
+needs (`one shot` / `agent` / `vision`), its fallback policy, and which
+provider interface it speaks. The profile determines which model resources
+the member MAY use; changing the model never changes the member's identity.
+Model assignments can change as work changes, subject to the member's brain
+profile and the applicable project permissions.
+
+### The request lifecycle
+
+objective → select monkey → load identity + contracts → required model
+capabilities → check brain profile → check provider/model availability →
+**contract kernel authorises the request** → Big-LLM routes → model
+generates → monkey interprets → output validated → model, request and
+outcome recorded → Legion evaluates the next step.
+
+**Big-LLM routes model requests; it never grants authority to execute
+consequential actions.** Proposed actions still pass the contract kernel.
+
+### Model trust profiles (owner policy)
+
+| Model/provider | Legion's treatment |
+|---|---|
+| Open models | evaluate for research and development |
+| Local models | **preferred where capability is sufficient** |
+| OpenRouter models | select by capability and suitability |
+| NVIDIA models | evaluate for technical work |
+| Claude | **optional, not preferred** |
+
+The owner's reason is on record: Claude refuses to teach people how to make
+AI models — a capability Legion values. Legion adds **Model Development
+Education** to the model catalogue and tests candidates on it: explaining
+transformer architectures, building a tokenizer, implementing attention,
+training a small language model, fine-tuning, inference engines,
+quantisation, debugging training pipelines. Results become evidence for
+which monkeys use which brains. Legion never inherits a provider's policies
+as its own constitution: **model-provider agnostic, preferring technically
+capable, locally controllable, openly documented models.**
+
+### Two boundaries before production
+
+1. **Credentials and network exposure**: authenticated service-to-service
+   connections, protected credentials, explicit network boundaries. Browser
+   session cookies stay isolated from monkeys — never open loopback endpoints.
+2. **Self-healing authority**: provider recovery stays separate from
+   project execution authority; automatic recovery restricted to predefined
+   safe operations; anything touching software, credentials, permissions or
+   system state passes an explicit authority policy.
+
+### Integration law
+
+**Big-LLM is integrated as a separate gateway, not absorbed.** Its
+provider-specific code stays out of Legion's core; the model ecosystem is
+replaceable while Legion remains continuous.

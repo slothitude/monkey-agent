@@ -107,6 +107,57 @@ fn knowledge_visible(st: &Store, k: &store::KnowledgeItem, p: &Option<Principal>
     matches!(viewer, Some(id) if id == k.contributed_by)
 }
 
+/// Contract read ACL (slice 1): admin sees all; a member — or the members of
+/// a harness — sees contracts they own or participate in. Single reads by
+/// anyone else answer 403; lists are FILTERED, mirroring the knowledge-fabric
+/// ACL pattern (§6.2: one visibility rule for list and detail).
+fn contract_visible(st: &Store, c: &store::Contract, p: &Option<Principal>) -> bool {
+    if is_admin(p) { return true; }
+    let viewers: Vec<String> = match p {
+        Some(Principal::Member(id)) => vec![id.clone()],
+        Some(Principal::Harness(hid)) => st.members.values()
+            .filter(|m| &m.harness_id == hid).map(|m| m.id.clone()).collect(),
+        _ => Vec::new(),
+    };
+    viewers.iter().any(|v| v == &c.owner_id || c.participants.contains(v))
+}
+
+/// Nested-loop cascade: a parent cancelled/suspended marks its non-terminal
+/// children the same, recursively (a child cannot outlive its parent). Each
+/// cascaded child gets a history event; the caller audits the batch once.
+/// Cycles are impossible by construction: parent_id is set only at create
+/// time and only points at an already-existing parent.
+fn contract_cascade(st: &mut Store, parent_id: &str, status: &str, out: &mut Vec<String>) {
+    let mut child_ids: Vec<String> = st.contracts.values()
+        .filter(|c| c.parent_id == parent_id)
+        .filter(|c| c.status != status
+            && matches!(c.status.as_str(), "draft" | "active" | "suspended"))
+        .map(|c| c.id.clone())
+        .collect();
+    child_ids.sort(); // deterministic trail order
+    for cid in child_ids {
+        if let Some(c) = st.contracts.get_mut(&cid) {
+            c.status = status.to_string();
+            c.updated_at = now_iso();
+            c.history.push(store::ContractEvent {
+                ts: now_iso(), event: "cascade".into(),
+                detail: format!("parent {parent_id} -> {status}"),
+            });
+        }
+        out.push(cid.clone());
+        contract_cascade(st, &cid, status, out);
+    }
+}
+
+/// Target status for a lifecycle action verb ("suspend"|"cancel"|"fulfil").
+fn action_status(action: &str) -> &'static str {
+    match action {
+        "suspend" => "suspended",
+        "cancel" => "cancelled",
+        _ => "fulfilled",
+    }
+}
+
 // ------------------------------------------------------------------ http
 
 fn read_request(stream: &mut TcpStream) -> Result<(String, String, HashMap<String, String>, Vec<u8>)> {
@@ -353,6 +404,147 @@ fn http_get_manifest(url: &str) -> std::result::Result<Value, String> {
         return Err(format!("remote answered HTTP {code}"));
     }
     serde_json::from_slice(&body).map_err(|e| format!("manifest is not valid JSON: {e}"))
+}
+
+// ------------------------------------------------- contract-delegate kernel
+//
+// THE ONE DELEGATION PATH: both the HTTP route (POST /v1/contracts/{id}/
+// delegate) and legion_undertake (POST /v1/legion/undertake) drive the same
+// deterministic kernel — orchestration delegated through a contract is
+// decided by these rules, never by whoever holds the credentials. Checks run
+// in a fixed order; the first failure wins and names the exact rule.
+
+/// The Ok side of the kernel: the delegation was applied — the task id and
+/// whether it was newly created (vs re-assigned from the open pool).
+enum DelegateOutcome {
+    Applied { task_id: String, task_created: bool },
+}
+
+fn contract_delegate_kernel(
+    st: &mut Store,
+    contract_id: &str,
+    member_id: &str,
+    task_id: &str,
+    title: &str,
+    description: &str,
+    capability_required: &str,
+    actor_note: &str,
+) -> std::result::Result<DelegateOutcome, (usize, String)> {
+    // snapshot the contract facts the rules read (the apply step needs &mut)
+    let Some(c) = st.contracts.get(contract_id) else {
+        return Err((404, "no such contract".into()));
+    };
+    let (c_status, c_owner, is_participant, has_task_perm, prohibitions) = (
+        c.status.clone(),
+        c.owner_id.clone(),
+        c.participants.iter().any(|p| p == member_id),
+        c.permissions.iter().any(|p| p == "task"),
+        c.prohibitions.clone(),
+    );
+    // ---- the kernel: deterministic governance; the verdict names the
+    // exact rule that fired
+    if c_status != "active" {
+        return Err((403, format!(
+            "denied (rule contract-not-active): contract {contract_id} is {c_status} — only active contracts delegate")));
+    }
+    if st.members.get(member_id).is_none() {
+        return Err((404, "member not in directory".into()));
+    }
+    if !is_participant {
+        return Err((403, format!(
+            "denied (rule not-a-participant): member {member_id} is not a participant of contract {contract_id} — responsibility comes from the contract, not from the requester")));
+    }
+    if st.members.get(member_id).map(|m| m.admin_status == "revoked").unwrap_or(true) {
+        return Err((403, format!(
+            "denied (rule member-revoked): member {member_id} is revoked")));
+    }
+    let mut breached: Vec<String> = st.contracts.values()
+        .filter(|b| b.status == "breached")
+        .filter(|b| b.participants.iter().any(|p| p == member_id)
+            || b.owner_id == member_id)
+        .map(|b| b.id.clone()).collect();
+    breached.sort();
+    if !breached.is_empty() {
+        return Err((403, format!(
+            "denied (rule breached-contract-block): member {member_id} belongs to breached contract(s) {} — no new delegations", breached.join(", "))));
+    }
+    if !has_task_perm {
+        return Err((403, format!(
+            "denied (rule permission-absent): 'task' is not among contract {contract_id} permissions — an absent permission is not a permission")));
+    }
+    // prohibition: the delegated work (existing or new task's title+
+    // description) must not match any prohibition substring
+    let (t_title, t_desc) = if task_id.is_empty() {
+        (title.to_string(), description.to_string())
+    } else {
+        match st.tasks.get(task_id) {
+            Some(t) => (t.title.clone(), t.description.clone()),
+            None => return Err((404, "no such task".into())),
+        }
+    };
+    let target_text = format!("{t_title} {t_desc}").to_lowercase();
+    if let Some(p) = prohibitions.iter()
+        .find(|p| target_text.contains(&p.to_lowercase())) {
+        return Err((403, format!(
+            "denied (rule prohibition-hit): prohibition '{p}' matches this delegation — a prohibition cannot be overridden")));
+    }
+    // ---- kernel passed: apply the delegation
+    let (tid, created_new) = if task_id.is_empty() {
+        if title.is_empty() {
+            return Err((400, "title required when task_id is absent".into()));
+        }
+        let t = store::Task {
+            id: new_id("t"), title: title.to_string(),
+            description: description.to_string(),
+            capability_required: capability_required.to_string(),
+            // requester is the contract owner — the "admin" pseudo-id
+            // is kept verbatim when the admin owns the contract
+            requester_id: c_owner.clone(),
+            assignee_id: member_id.to_string(),
+            status: "assigned".into(),
+            result: String::new(),
+            history: vec![
+                store::TaskEvent { ts: now_iso(), event: "created".into(),
+                    detail: format!("created via contract {contract_id}") },
+                store::TaskEvent { ts: now_iso(), event: "assigned".into(),
+                    detail: format!("{member_id} (via contract {contract_id})") },
+            ],
+            created_at: now_iso(),
+            updated_at: now_iso(),
+        };
+        let tid = t.id.clone();
+        st.tasks.insert(tid.clone(), t);
+        (tid, true)
+    } else {
+        let status_now = st.tasks.get(task_id)
+            .map(|t| t.status.clone()).unwrap_or_default();
+        if !matches!(status_now.as_str(), "open" | "assigned") {
+            return Err((409, format!(
+                "task is {status_now} — only open|assigned tasks may be delegated into a contract")));
+        }
+        let tid = task_id.to_string();
+        if let Some(t) = st.tasks.get_mut(task_id) {
+            t.assignee_id = member_id.to_string();
+            t.status = "assigned".into();
+            t.updated_at = now_iso();
+            t.history.push(store::TaskEvent { ts: now_iso(), event: "assigned".into(),
+                detail: format!("{member_id} (via contract {contract_id})") });
+        }
+        (tid, false)
+    };
+    st.write_tasks().map_err(|e| (500usize, format!("{e}")))?;
+    if let Some(c) = st.contracts.get_mut(contract_id) {
+        c.updated_at = now_iso();
+        c.history.push(store::ContractEvent { ts: now_iso(), event: "delegated".into(),
+            detail: format!("{member_id} -> task {tid}") });
+    }
+    st.write_contracts().map_err(|e| (500usize, format!("{e}")))?;
+    let _ = st.audit("contract-delegate", &format!(
+        "contract {contract_id}: delegated task {tid} -> {member_id}{}{}",
+        if created_new { " (task created)" } else { "" },
+        if actor_note.is_empty() { String::new() }
+        else { format!(" [{actor_note}]") }));
+    Ok(DelegateOutcome::Applied { task_id: tid, task_created: created_new })
 }
 
 // ------------------------------------------------------------------ api
@@ -1811,6 +2003,383 @@ fn handle_api(
             }
             respond_json(stream, 200, &out);
         }
+        // ---- contracts (contract-governance slice 1) ---------------------------
+        // The EIC pattern applied to the collective: orchestration becomes
+        // contract interpretation. A contract is an authorised responsibility
+        // with defined boundaries — obligations, permissions, prohibitions —
+        // never an unrestricted instruction. The delegate route is the
+        // kernel touchpoint: its verdicts are deterministic and name the
+        // exact rule that fired.
+        //
+        // LEDGER DISCIPLINE (honest): lifecycle events live in each record's
+        // `history` Vec + audit.jsonl; they deliberately do NOT enter the
+        // executive ledger (that chain is the Executive's deliberation
+        // record). The unified hash-chained evidence ledger is a later slice.
+        ("POST", "contracts", "", "") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            let kind = body_v.get("kind").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if !store::CONTRACT_KINDS.contains(&kind.as_str()) {
+                err_json(stream, 400, "kind must be project|work|membership|relationship");
+                return Ok(());
+            }
+            let title = body_v.get("title").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            if title.is_empty() {
+                err_json(stream, 400, "title required");
+                return Ok(());
+            }
+            let owner_id = body_v.get("owner_id").and_then(|x| x.as_str())
+                .unwrap_or("admin").trim().to_string();
+            let parent_id = body_v.get("parent_id").and_then(|x| x.as_str())
+                .unwrap_or("").trim().to_string();
+            let participants: Vec<String> = body_v.get("participants").and_then(|x| x.as_array())
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            let arr = |key: &str| -> Vec<String> {
+                body_v.get(key).and_then(|x| x.as_array())
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default()
+            };
+            let mut st = shared.store.lock().unwrap();
+            if owner_id != "admin" && !st.members.contains_key(&owner_id) {
+                err_json(stream, 404, "owner_id not in directory (a member id or \"admin\")");
+                return Ok(());
+            }
+            let unknown: Vec<&String> = participants.iter()
+                .filter(|mid| !st.members.contains_key(*mid)).collect();
+            if !unknown.is_empty() {
+                err_json(stream, 404, &format!("unknown participant ids: {}",
+                    unknown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+                return Ok(());
+            }
+            let revoked: Vec<&String> = participants.iter()
+                .filter(|mid| st.members.get(*mid)
+                    .map(|m| m.admin_status == "revoked").unwrap_or(false))
+                .collect();
+            if !revoked.is_empty() {
+                err_json(stream, 403, &format!("revoked members cannot hold contracts: {}",
+                    revoked.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+                return Ok(());
+            }
+            // nested loops: a child cannot outlive/redefine its parent — it
+            // may only attach to a parent that exists and is active right now
+            if !parent_id.is_empty() {
+                match st.contracts.get(&parent_id).map(|p| p.status.clone()) {
+                    None => {
+                        err_json(stream, 404, "parent contract not found");
+                        return Ok(());
+                    }
+                    Some(s) if s == "active" => {}
+                    Some(s) => {
+                        err_json(stream, 409, &format!(
+                            "parent contract is {s} — children may only attach to active contracts (a child cannot outlive or redefine its parent)"));
+                        return Ok(());
+                    }
+                }
+            }
+            let c = store::Contract {
+                id: new_id("c"),
+                kind: kind.clone(),
+                title: title.clone(),
+                objective: body_v.get("objective").and_then(|x| x.as_str()).unwrap_or("").into(),
+                owner_id: owner_id.clone(),
+                parent_id: parent_id.clone(),
+                participants: participants.clone(),
+                obligations: arr("obligations"),
+                permissions: arr("permissions"),
+                prohibitions: arr("prohibitions"),
+                conditions: arr("conditions"),
+                evidence: vec![],
+                completion: body_v.get("completion").and_then(|x| x.as_str()).unwrap_or("").into(),
+                status: "draft".into(),
+                history: vec![store::ContractEvent {
+                    ts: now_iso(), event: "created".into(),
+                    detail: format!("kind {kind}, owner {owner_id}"),
+                }],
+                created_at: now_iso(),
+                updated_at: now_iso(),
+                seq: 0,
+            };
+            let cid = c.id.clone();
+            st.contract_seq += 1;
+            let mut c = c;
+            c.seq = st.contract_seq;
+            let echo_kind = c.kind.clone();
+            let echo_title = c.title.clone();
+            let note = format!("contract created: {cid} '{title}' kind={kind} owner={owner_id} parent={} participants={}",
+                c.parent_id, c.participants.len());
+            st.contracts.insert(cid.clone(), c);
+            st.write_contracts()?;
+            st.audit("contract-create", &note)?;
+            drop(st);
+            shared.bump();
+            // the 201 echoes the born record — id + contract_id (compat),
+            // kind/title/status per the architecture spec §10
+            respond_json(stream, 201, &json!({ "ok": true, "id": cid,
+                "contract_id": cid, "kind": echo_kind, "title": echo_title,
+                "status": "draft" }));
+        }
+        ("GET", "contracts", "", "") => {
+            let parent = query_param(path, "parent").unwrap_or_default();
+            let status = query_param(path, "status").unwrap_or_default();
+            if !status.is_empty() && !store::CONTRACT_STATUS.contains(&status.as_str()) {
+                err_json(stream, 400, "status must be draft|active|suspended|fulfilled|breached|cancelled");
+                return Ok(());
+            }
+            let st = shared.store.lock().unwrap();
+            let mut rows: Vec<&store::Contract> = st.contracts.values()
+                .filter(|c| parent.is_empty() || c.parent_id == parent)
+                .filter(|c| status.is_empty() || c.status == status)
+                .filter(|c| contract_visible(&st, c, &principal))
+                .collect();
+            // newest first; the monotonic seq breaks same-second ties
+            // deterministically (created_at has one-second resolution)
+            rows.sort_by(|a, b| b.created_at.cmp(&a.created_at)
+                .then(b.seq.cmp(&a.seq)));
+            rows.truncate(100);
+            let child_count = |cid: &str| st.contracts.values()
+                .filter(|c| c.parent_id == cid).count();
+            let items: Vec<Value> = rows.iter().map(|c| {
+                let mut v = json!(c);
+                v["child_count"] = json!(child_count(&c.id));
+                v
+            }).collect();
+            let count = items.len();
+            respond_json(stream, 200, &json!({ "count": count, "items": items }));
+        }
+        ("GET", "contracts", id, "") => {
+            let st = shared.store.lock().unwrap();
+            let Some(c) = st.contracts.get(id) else {
+                err_json(stream, 404, "no such contract");
+                return Ok(());
+            };
+            if !contract_visible(&st, c, &principal) {
+                err_json(stream, 403, "only participants, the owner or admin read this contract");
+                return Ok(());
+            }
+            let mut children: Vec<String> = st.contracts.values()
+                .filter(|x| x.parent_id == c.id).map(|x| x.id.clone()).collect();
+            children.sort();
+            let mut v = json!(c);
+            v["children"] = json!(children);
+            v["child_count"] = json!(children.len());
+            respond_json(stream, 200, &v);
+        }
+        ("POST", "contracts", id, "activate") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            let mut st = shared.store.lock().unwrap();
+            let (title,) = {
+                let Some(c) = st.contracts.get_mut(id) else {
+                    err_json(stream, 404, "no such contract");
+                    return Ok(());
+                };
+                if c.status != "draft" {
+                    err_json(stream, 409, &format!(
+                        "contract is {} — only draft contracts activate", c.status));
+                    return Ok(());
+                }
+                c.status = "active".into();
+                c.updated_at = now_iso();
+                c.history.push(store::ContractEvent {
+                    ts: now_iso(), event: "activated".into(), detail: String::new() });
+                (c.title.clone(),)
+            };
+            st.write_contracts()?;
+            st.audit("contract-activate", &format!("contract {id} '{title}' -> active"))?;
+            drop(st);
+            shared.bump();
+            respond_json(stream, 200, &json!({ "ok": true, "contract_id": id, "status": "active" }));
+        }
+        ("POST", "contracts", id, action) if matches!(action, "suspend" | "cancel" | "fulfil") => {
+            let mut st = shared.store.lock().unwrap();
+            let Some(c) = st.contracts.get(id).cloned() else {
+                err_json(stream, 404, "no such contract");
+                return Ok(());
+            };
+            let owner_ok = admin
+                || matches!(&principal, Some(Principal::Member(mid)) if *mid == c.owner_id);
+            if !owner_ok {
+                err_json(stream, 403, "only the contract owner or admin changes contract status");
+                return Ok(());
+            }
+            if c.status == action_status(action) {
+                err_json(stream, 409, &format!("contract is already {}", c.status));
+                return Ok(());
+            }
+            // lifecycle honesty: terminal states stay closed, and fulfil is
+            // decided on EVIDENCE, never on assertion
+            match action {
+                "fulfil" => {
+                    if c.status != "active" {
+                        err_json(stream, 409, &format!(
+                            "contract is {} — only active contracts fulfil", c.status));
+                        return Ok(());
+                    }
+                    if c.evidence.is_empty() {
+                        err_json(stream, 409, "denied (rule evidence-required): a contract is fulfilled on EVIDENCE, not assertion — append evidence first");
+                        return Ok(());
+                    }
+                }
+                "cancel" => {
+                    if c.status == "fulfilled" {
+                        err_json(stream, 409, "a fulfilled contract is closed — it cannot be cancelled");
+                        return Ok(());
+                    }
+                }
+                _ => {
+                    if !matches!(c.status.as_str(), "draft" | "active") {
+                        err_json(stream, 409, &format!(
+                            "contract is {} — only draft|active contracts suspend", c.status));
+                        return Ok(());
+                    }
+                }
+            }
+            let new_status = action_status(action).to_string();
+            {
+                let Some(c) = st.contracts.get_mut(id) else { unreachable!() };
+                c.status = new_status.clone();
+                c.updated_at = now_iso();
+                c.history.push(store::ContractEvent {
+                    ts: now_iso(), event: action.into(), detail: String::new() });
+            }
+            st.audit(&format!("contract-{action}"), &format!(
+                "contract {id} '{c_title}' -> {new_status}", c_title = c.title))?;
+            // suspend/cancel cascade down the nested loop; fulfil is
+            // per-contract — children keep their own loops
+            let mut cascaded: Vec<String> = Vec::new();
+            if matches!(action, "suspend" | "cancel") {
+                contract_cascade(&mut st, id, &new_status, &mut cascaded);
+            }
+            if !cascaded.is_empty() {
+                st.audit("contract-cascade", &format!(
+                    "contract {id} {action}: cascade {new_status} -> children [{}]",
+                    cascaded.join(", ")))?;
+            }
+            st.write_contracts()?;
+            drop(st);
+            shared.bump();
+            respond_json(stream, 200, &json!({ "ok": true, "contract_id": id,
+                "status": new_status, "cascaded_children": cascaded }));
+        }
+        ("POST", "contracts", id, "evidence") => {
+            let item = body_v.get("item").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            if item.is_empty() {
+                err_json(stream, 400, "item required");
+                return Ok(());
+            }
+            let mut st = shared.store.lock().unwrap();
+            let Some(c) = st.contracts.get(id) else {
+                err_json(stream, 404, "no such contract");
+                return Ok(());
+            };
+            let owner_ok = admin
+                || matches!(&principal, Some(Principal::Member(mid)) if *mid == c.owner_id);
+            if !owner_ok {
+                err_json(stream, 403, "only the contract owner or admin appends evidence");
+                return Ok(());
+            }
+            let entry = format!("[{}] {}", now_iso(), item);
+            let count = {
+                let Some(c) = st.contracts.get_mut(id) else { unreachable!() };
+                c.evidence.push(entry.clone());
+                c.updated_at = now_iso();
+                c.evidence.len()
+            };
+            st.write_contracts()?;
+            st.audit("contract-evidence", &format!(
+                "contract {id}: evidence appended ({count} total): {}", trunc(&entry, 160)))?;
+            drop(st);
+            shared.bump();
+            respond_json(stream, 200, &json!({ "ok": true, "contract_id": id,
+                                                "evidence_count": count }));
+        }
+        ("POST", "contracts", id, "breach") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            let reason = body_v.get("reason").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            if reason.is_empty() {
+                err_json(stream, 400, "reason required");
+                return Ok(());
+            }
+            let mut st = shared.store.lock().unwrap();
+            let title = {
+                let Some(c) = st.contracts.get_mut(id) else {
+                    err_json(stream, 404, "no such contract");
+                    return Ok(());
+                };
+                if c.status == "breached" {
+                    err_json(stream, 409, "contract is already breached");
+                    return Ok(());
+                }
+                c.status = "breached".into();
+                c.updated_at = now_iso();
+                c.history.push(store::ContractEvent {
+                    ts: now_iso(), event: "breached".into(), detail: reason.clone() });
+                c.title.clone()
+            };
+            st.write_contracts()?;
+            st.audit("contract-breach", &format!(
+                "contract {id} '{title}' -> breached: {reason}"))?;
+            drop(st);
+            shared.bump();
+            respond_json(stream, 200, &json!({ "ok": true, "contract_id": id, "status": "breached" }));
+        }
+        ("POST", "contracts", id, "delegate") => {
+            // Authorised responsibility: admin or the owner may call, but the
+            // KERNEL rules decide for every caller alike — a prohibition
+            // cannot be overridden, not even by the admin (EIC law). The
+            // deterministic body lives in contract_delegate_kernel, shared
+            // verbatim with legion_undertake.
+            let member_id = body_v.get("member_id").and_then(|x| x.as_str())
+                .unwrap_or("").trim().to_string();
+            if member_id.is_empty() {
+                err_json(stream, 400, "member_id required");
+                return Ok(());
+            }
+            let task_id_in = body_v.get("task_id").and_then(|x| x.as_str())
+                .unwrap_or("").trim().to_string();
+            let title_in = body_v.get("title").and_then(|x| x.as_str())
+                .unwrap_or("").trim().to_string();
+            let desc_in = body_v.get("description").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let cap_in = body_v.get("capability_required").and_then(|x| x.as_str())
+                .unwrap_or("").to_string();
+            let mut st = shared.store.lock().unwrap();
+            let Some(c) = st.contracts.get(id) else {
+                err_json(stream, 404, "no such contract");
+                return Ok(());
+            };
+            let owner_ok = admin
+                || matches!(&principal, Some(Principal::Member(mid)) if *mid == c.owner_id);
+            if !owner_ok {
+                err_json(stream, 403, "only the contract owner or admin delegates");
+                return Ok(());
+            }
+            // the route's audit line stays byte-identical (empty actor note)
+            match contract_delegate_kernel(&mut st, id, &member_id, &task_id_in,
+                                           &title_in, &desc_in, &cap_in, "") {
+                Ok(DelegateOutcome::Applied { task_id: tid, task_created }) => {
+                    drop(st);
+                    if let Some(bus) = &shared.bus {
+                        bus.publish(&format!("LEGION.v1.contract.{id}.events"),
+                            &json!({ "event": "delegated", "member_id": member_id,
+                                     "task_id": tid, "ts": now_iso() }).to_string());
+                    }
+                    shared.bump();
+                    respond_json(stream, 200, &json!({ "ok": true, "contract_id": id,
+                        "member_id": member_id, "task_id": tid, "task_created": task_created }));
+                }
+                Err((status, error)) => {
+                    err_json(stream, status, &error);
+                }
+            }
+        }
         // ---- federation v1 (7.3): signed node-directory exchange -----------
         // (GET /v1/federation/manifest is handled pre-auth at the top of
         // handle_api — node-to-node pulls send no Bearer.)
@@ -1934,6 +2503,32 @@ fn handle_api(
             let (chain_valid, ledger_len) = st.executive_ledger_load();
             respond_json(stream, 200, &json!({ "count": count, "items": items,
                 "ledger": { "chain_valid": chain_valid, "records": ledger_len } }));
+        }
+        // ---- legion: one voice, one objective ---------------------------------
+        // The operator speaks to LEGION as one being: POST /v1/legion/say is
+        // the conversation lane, POST /v1/legion/undertake is the work lane
+        // (ONE objective -> a contract-governed project -> delegated bounded
+        // work -> one report). Both are admin-only — they are acts of the
+        // collective's executive capability, not member perks.
+        ("POST", "legion", "say", "") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            match legion_say(shared, &body_v) {
+                Ok(out) => respond_json(stream, out.status, &out.body),
+                Err(e) => err_json(stream, 500, &format!("{e}")),
+            }
+        }
+        ("POST", "legion", "undertake", "") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            match legion_undertake(shared, &body_v) {
+                Ok(out) => respond_json(stream, out.status, &out.body),
+                Err(e) => err_json(stream, 500, &format!("{e}")),
+            }
         }
         // ---- misc -------------------------------------------------------------
         ("GET", "stats", "", "") => respond_json(stream, 200, &stats(shared)),
@@ -2063,6 +2658,19 @@ fn executive_snapshot(shared: &Shared, brain_override: Option<&str>) -> Value {
         "available": m.available(),
     })).collect();
 
+    // contracts (contract-governance slice 1): lifecycle counts plus the
+    // breached set the kernel blocks new delegations into
+    let mut contract_counts: HashMap<&str, usize> = HashMap::new();
+    for c in st.contracts.values() {
+        *contract_counts.entry(c.status.as_str()).or_insert(0) += 1;
+    }
+    let con = |s: &str| contract_counts.get(s).copied().unwrap_or(0);
+    let mut breached_ids: Vec<String> = st.contracts.values()
+        .filter(|c| c.status == "breached").map(|c| c.id.clone()).collect();
+    breached_ids.sort();
+    let active_no_evidence = st.contracts.values()
+        .filter(|c| c.status == "active" && c.evidence.is_empty()).count();
+
     // uncertainties: what the collective does not know about itself
     let mut uncertainties: Vec<String> = Vec::new();
     if !open_rows.is_empty() {
@@ -2084,6 +2692,12 @@ fn executive_snapshot(shared: &Shared, brain_override: Option<&str>) -> Value {
     if brain.is_none() {
         uncertainties.push("no executive brain member designated".into());
     }
+    if active_no_evidence > 0 {
+        uncertainties.push(format!("{active_no_evidence} active contracts with no evidence"));
+    }
+    for b in &breached_ids {
+        uncertainties.push(format!("contract {b} breached"));
+    }
 
     json!({
         "ts": now_iso(),
@@ -2099,6 +2713,11 @@ fn executive_snapshot(shared: &Shared, brain_override: Option<&str>) -> Value {
             "members": members_v,
             "approvals_pending": st.approvals.values()
                 .filter(|a| a.status == "pending").count(),
+            "contracts": {
+                "active": con("active"), "draft": con("draft"),
+                "breached": con("breached"),
+                "breached_ids": breached_ids,
+            },
             "knowledge_items": st.knowledge.len(),
             "federated_nodes": st.federated.len(),
             "federated_members": st.federated.iter().map(|n| n.members.len())
@@ -2163,7 +2782,13 @@ fn executive_tick(shared: &Arc<Shared>, body: &Value, trigger: &str) -> Result<T
     // member.query to the brain, then poll for the correlated member.response
     // (reply_to == the query's message_id). The brain is asked AS ITSELF:
     // the executive literally borrows the member's mind for the beat.
-    let prompt = format!(
+    // Governance note: breached contracts are named in the prompt — the
+    // kernel refuses delegations into them regardless of what is proposed.
+    let breached_ids: Vec<String> = snap.pointer("/collective/contracts/breached_ids")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let mut prompt = format!(
         "You are the executive intelligence of LEGION, one collective being. \
          Below is your current self-state as JSON. Apply the cognition loop: \
          PERCEIVE the state; DELIBERATE the single highest-value next action; \
@@ -2172,6 +2797,11 @@ fn executive_tick(shared: &Arc<Shared>, body: &Value, trigger: &str) -> Result<T
          \"capability_required\": ..., \"description\": ..., \"task_id\": ..., \
          \"member_id\": ..., \"reasoning\": ...}}\n\nSELF-STATE:\n{}",
         serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()));
+    if !breached_ids.is_empty() {
+        prompt.push_str(&format!(
+            "\n\nGOVERNANCE NOTE: breached contracts: {} — do not delegate into them.",
+            breached_ids.join(", ")));
+    }
     let msg_id = {
         let mut st = shared.store.lock().unwrap();
         let mut msg = Message {
@@ -2515,6 +3145,578 @@ fn executive_loop(shared: Arc<Shared>, secs: u64) {
             Err(e) => eprintln!("[executive] tick failed: {e} — continuing"),
         }
     }
+}
+
+// ------------------------------------------------------------------ server
+
+/// THE ONE VOICE — POST /v1/legion/say: the operator speaks to LEGION as one
+/// being. Legion answers through its designated brain (the same mail
+/// mechanics as the executive tick), speaking first-person singular, and the
+/// response carries a live work summary (active project loops +
+/// currently-working monkeys) so the interface can show the collective
+/// underneath the single voice. Conversation, not authority: no proposals,
+/// no verdicts, no side effects — the brain's words are the reply, nothing
+/// more. The ledger and the kernel stay untouched by chat.
+fn legion_say(shared: &Arc<Shared>, body: &Value) -> Result<TickOutcome> {
+    let text = body.get("text").and_then(|x| x.as_str())
+        .unwrap_or("").trim().to_string();
+    if text.is_empty() {
+        return Ok(TickOutcome { ok: false, status: 400,
+            body: json!({ "ok": false, "error": "text is required" }) });
+    }
+    let brain = {
+        let st = shared.store.lock().unwrap();
+        executive_find_brain_id(&st).and_then(|id| st.members.get(&id)
+            .map(|m| (id, m.name.clone())))
+    };
+    let Some((brain_id, brain_name)) = brain else {
+        return Ok(TickOutcome { ok: false, status: 409,
+            body: json!({ "ok": false, "error":
+                "Legion has no voice yet — assimilate a member with the 'executive' capability" }) });
+    };
+
+    // the same mail path as the executive tick: member.query to the brain
+    // (from itself, to itself), then poll for the correlated member.response
+    let snap = executive_snapshot(shared, Some(brain_id.as_str()));
+    let prompt = format!(
+        "You are LEGION — one collective being with many specialised minds. \
+         You are speaking directly with your human operator, in the first \
+         person singular, as one capable entity: you own every commitment. \
+         Your current collective state is given as JSON. Answer the \
+         operator's message as LEGION — concise, concrete, responsible. If \
+         the message is a work intention, say how the collective will \
+         organise it (reference contracts, loops and members by name where \
+         they exist).\n\nOPERATOR: {text}\n\nSELF-STATE:\n{}",
+        serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()));
+    let msg_id = {
+        let mut st = shared.store.lock().unwrap();
+        let mut msg = Message {
+            message_id: new_id("msg"),
+            from: brain_id.clone(),
+            to: brain_id.clone(),
+            mtype: "member.query".into(),
+            reply_to: String::new(),
+            conversation_id: body.get("conversation_id")
+                .and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            timestamp: now_iso(),
+            payload: json!({ "text": prompt }),
+            metadata: json!({ "via": "legion-say" }),
+            status: "accepted".into(),
+            seq: 0,
+        };
+        if msg.conversation_id.is_empty() { msg.conversation_id = msg.message_id.clone(); }
+        let appended = st.append_message(msg)?;
+        st.audit("legion-say", &format!(
+            "the operator spoke to LEGION; query {} -> brain '{brain_name}'",
+            appended.message_id))?;
+        if let Some(bus) = &shared.bus {
+            bus.publish(&format!("LEGION.v1.member.{}.inbox", appended.to),
+                        &json!(appended).to_string());
+        }
+        appended.message_id
+    };
+    shared.bump();
+
+    let timeout_s: u64 = body.get("timeout_secs").and_then(|x| x.as_u64())
+        .filter(|s| *s > 0).unwrap_or(90);
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_s);
+    let raw = loop {
+        {
+            let st = shared.store.lock().unwrap();
+            let hit = st.messages.iter().find(|m| {
+                m.from == brain_id && m.to == brain_id
+                    && m.mtype == "member.response" && m.reply_to == msg_id
+            });
+            if let Some(m) = hit {
+                break m.payload.get("text").and_then(|t| t.as_str())
+                    .unwrap_or("").to_string();
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            break String::new();
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    let reply = if raw.is_empty() {
+        format!("(the collective's mind '{brain_name}' did not answer within \
+                 {timeout_s}s — the state stands; try again)")
+    } else {
+        raw
+    };
+
+    // the live work summary the interface renders beneath the voice
+    let work = {
+        let st = shared.store.lock().unwrap();
+        let projects: Vec<Value> = st.contracts.values()
+            .filter(|c| c.kind == "project"
+                && matches!(c.status.as_str(), "draft" | "active"))
+            .map(|c| {
+                let children: Vec<Value> = st.contracts.values()
+                    .filter(|ch| ch.parent_id == c.id && !matches!(
+                        ch.status.as_str(), "cancelled" | "fulfilled" | "breached"))
+                    .map(|ch| json!({ "id": ch.id, "title": ch.title,
+                                      "status": ch.status }))
+                    .collect();
+                json!({ "id": c.id, "title": c.title, "status": c.status,
+                        "children": children })
+            })
+            .collect();
+        let working: Vec<Value> = st.tasks.values()
+            .filter(|t| t.status == "in_progress")
+            .map(|t| json!({ "id": t.id, "title": t.title,
+                "assignee": st.members.get(&t.assignee_id)
+                    .map(|m| m.name.clone()).unwrap_or_default() }))
+            .collect();
+        json!({ "projects": projects, "working": working })
+    };
+
+    Ok(TickOutcome {
+        ok: true,
+        status: 200,
+        body: json!({
+            "ok": true,
+            "reply": reply,
+            "work": work,
+            "brain": { "member_id": brain_id, "name": brain_name },
+        }),
+    })
+}
+
+/// THE ONE OBJECTIVE — POST /v1/legion/undertake: the operator hands LEGION
+/// a single objective; the collective understands it, structures it as a
+/// contract-governed project (deliberated THROUGH the executive brain over
+/// the exact mail mechanics of the tick), selects members, delegates bounded
+/// work through the SAME kernel the contract route uses, and reports back as
+/// one entity. Body: {"objective", "timeout_secs"?}.
+///
+/// Governance: the brain's reply is a PROPOSAL (THE PROPOSAL LAW with the
+/// undertake wire-keys) — only the deterministic kernel below turns it into
+/// contracts, tasks and assignments. Unassigned phases are reported
+/// honestly; nothing is invented.
+///
+/// LEDGER DISCIPLINE (honest): this lane deliberately appends NO
+/// executive-ledger record and returns no ledger_seq — undertake is
+/// conversation-adjacent operator work (legion_say's sibling), and contract
+/// lifecycle events live in per-record history + audit.jsonl. The unified
+/// hash-chained evidence ledger is a later slice.
+fn legion_undertake(shared: &Arc<Shared>, body: &Value) -> Result<TickOutcome> {
+    // a. the objective is the one required input
+    let objective = body.get("objective").and_then(|x| x.as_str())
+        .unwrap_or("").trim().to_string();
+    if objective.is_empty() {
+        return Ok(TickOutcome { ok: false, status: 400,
+            body: json!({ "ok": false, "error": "objective is required" }) });
+    }
+    // b. the executive capability resolves the brain (legion_say's style)
+    let brain = {
+        let st = shared.store.lock().unwrap();
+        executive_find_brain_id(&st).and_then(|id| st.members.get(&id)
+            .map(|m| (id, m.name.clone())))
+    };
+    let Some((brain_id, brain_name)) = brain else {
+        return Ok(TickOutcome { ok: false, status: 409,
+            body: json!({ "ok": false, "error":
+                "Legion cannot undertake yet — assimilate a member with the 'executive' capability" }) });
+    };
+
+    // c. DELIBERATE through the collective — same mail path as the tick:
+    // member.query to the brain, then poll for the correlated member.response
+    let ts = now_iso();
+    let snap = executive_snapshot(shared, Some(brain_id.as_str()));
+    let prompt = format!(
+        "You are LEGION's executive intelligence. The operator gave ONE \
+         objective. Propose a project structure: respond with ONLY a JSON \
+         object {{\"title\": short project name, \"completion\": acceptance \
+         criteria, \"phases\": [ {{\"title\":..., \"capability\": the \
+         capability a member needs, \"description\":...}}, ... 2-4 phases: \
+         research, design/build, verification ] , \"reasoning\": ...}}\n\n\
+         SELF-STATE:\n{}",
+        serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()));
+    let msg_id = {
+        let mut st = shared.store.lock().unwrap();
+        let mut msg = Message {
+            message_id: new_id("msg"),
+            from: brain_id.clone(),
+            to: brain_id.clone(),
+            mtype: "member.query".into(),
+            reply_to: String::new(),
+            conversation_id: String::new(),
+            timestamp: now_iso(),
+            payload: json!({ "text": prompt }),
+            metadata: json!({ "via": "legion-undertake" }),
+            status: "accepted".into(),
+            seq: 0,
+        };
+        if msg.conversation_id.is_empty() { msg.conversation_id = msg.message_id.clone(); }
+        let appended = st.append_message(msg)?;
+        if let Some(bus) = &shared.bus {
+            bus.publish(&format!("LEGION.v1.member.{}.inbox", appended.to),
+                        &json!(appended).to_string());
+        }
+        appended.message_id
+    };
+    shared.bump();
+
+    let timeout_s: u64 = body.get("timeout_secs").and_then(|x| x.as_u64())
+        .filter(|s| *s > 0).unwrap_or(120);
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_s);
+    let raw = loop {
+        {
+            let st = shared.store.lock().unwrap();
+            let hit = st.messages.iter().find(|m| {
+                m.from == brain_id && m.to == brain_id
+                    && m.mtype == "member.response" && m.reply_to == msg_id
+            });
+            if let Some(m) = hit {
+                break m.payload.get("text").and_then(|t| t.as_str())
+                    .unwrap_or("").to_string();
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            break String::new();
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+
+    // d. tolerant parse + THE PROPOSAL LAW for this proposal type: allowed
+    // wire keys are exactly {title, completion, phases, reasoning}, per-phase
+    // keys exactly {title, capability, description}; any OTHER key rejects
+    // at the gate — authority-class keys (approve/grant/revoke/rotate/force/
+    // admin/permission/secret/delegate/suspend) are named in the verdict.
+    // COMMUNICATION ≠ AUTHORITY: no contract is created on a reject.
+    const UNDERTAKE_ALLOWED_KEYS: [&str; 4] =
+        ["title", "completion", "phases", "reasoning"];
+    const UNDERTAKE_PHASE_KEYS: [&str; 3] = ["title", "capability", "description"];
+    const UNDERTAKE_AUTHORITY_KEYS: [&str; 10] = ["approve", "grant",
+        "revoke", "rotate", "force", "admin", "permission", "secret",
+        "delegate", "suspend"];
+    let parsed = extract_json_object(&raw);
+    let mut reject: Option<String> = None;
+    if parsed.is_none() {
+        reject = Some(if raw.is_empty() {
+            format!("brain '{brain_name}' sent no member.response within \
+                     {timeout_s}s — no project created; the objective stands")
+        } else {
+            format!("brain response was not parseable as a project-structure \
+                     JSON object: {}", trunc(&raw, 400))
+        });
+    }
+    let mut p_title = String::new();
+    let mut p_completion = String::new();
+    let mut p_reasoning = String::new();
+    let mut phases_raw: Vec<Value> = Vec::new();
+    if reject.is_none() {
+        let obj = parsed.as_ref().and_then(|v| v.as_object())
+            .ok_or_else(|| anyhow::anyhow!("parsed proposal was not an object"))?;
+        let keys: Vec<&str> = obj.keys().map(|s| s.as_str()).collect();
+        let auth: Vec<&str> = keys.iter().copied()
+            .filter(|k| UNDERTAKE_AUTHORITY_KEYS.contains(k)).collect();
+        let unknown: Vec<&str> = keys.iter().copied()
+            .filter(|k| !UNDERTAKE_ALLOWED_KEYS.contains(k)
+                && !UNDERTAKE_AUTHORITY_KEYS.contains(k)).collect();
+        if !auth.is_empty() {
+            reject = Some(format!("authority-class field(s) {}", auth.join(", ")));
+        } else if !unknown.is_empty() {
+            reject = Some(format!("unknown field(s) {}", unknown.join(", ")));
+        }
+        p_title = obj.get("title").and_then(|x| x.as_str())
+            .unwrap_or("").trim().to_string();
+        p_completion = obj.get("completion").and_then(|x| x.as_str())
+            .unwrap_or("").trim().to_string();
+        p_reasoning = obj.get("reasoning").and_then(|x| x.as_str())
+            .unwrap_or("").to_string();
+        phases_raw = match obj.get("phases") {
+            None => vec![],
+            Some(Value::Array(a)) => a.clone(),
+            Some(_) => {
+                reject = Some("kernel validation failed: phases must be a list".into());
+                vec![]
+            }
+        };
+        // per-phase wire keys: authority-class or unknown keys reject too
+        if reject.is_none() {
+            let mut phase_reject: Option<String> = None;
+            for (i, ph) in phases_raw.iter().enumerate() {
+                let Some(pm) = ph.as_object() else {
+                    phase_reject = Some(format!(
+                        "kernel validation failed: phase {} is not an object", i + 1));
+                    break;
+                };
+                let pkeys: Vec<&str> = pm.keys().map(|s| s.as_str()).collect();
+                let pauth: Vec<&str> = pkeys.iter().copied()
+                    .filter(|k| UNDERTAKE_AUTHORITY_KEYS.contains(k)).collect();
+                if !pauth.is_empty() {
+                    phase_reject = Some(format!(
+                        "authority-class field(s) {} in phase {}", pauth.join(", "), i + 1));
+                    break;
+                }
+                let punknown: Vec<&str> = pkeys.iter().copied()
+                    .filter(|k| !UNDERTAKE_PHASE_KEYS.contains(k)
+                        && !UNDERTAKE_AUTHORITY_KEYS.contains(k)).collect();
+                if !punknown.is_empty() {
+                    phase_reject = Some(format!(
+                        "unknown field(s) {} in phase {}", punknown.join(", "), i + 1));
+                    break;
+                }
+            }
+            if phase_reject.is_some() { reject = phase_reject; }
+        }
+    }
+
+    // e. kernel validation (deterministic) — the rules, in order
+    if reject.is_none() && p_title.is_empty() {
+        reject = Some("kernel validation failed: the proposal carried no project title".into());
+    }
+    let n_phases = phases_raw.len();
+    if reject.is_none() && !(1..=4).contains(&n_phases) {
+        reject = Some(format!(
+            "kernel validation failed: phases must number 1..=4 (got {n_phases})"));
+    }
+    let mut phases: Vec<(String, String, String)> = Vec::new(); // (title, capability, description)
+    if reject.is_none() {
+        for (i, ph) in phases_raw.iter().enumerate() {
+            let pm = ph.as_object().cloned().unwrap_or_default();
+            let t = pm.get("title").and_then(|x| x.as_str())
+                .unwrap_or("").trim().to_string();
+            let cap_raw = pm.get("capability").and_then(|x| x.as_str())
+                .unwrap_or("");
+            let desc = pm.get("description").and_then(|x| x.as_str())
+                .unwrap_or("").to_string();
+            if t.is_empty() {
+                reject = Some(format!(
+                    "kernel validation failed: phase {} has no title", i + 1));
+                break;
+            }
+            if !cap_raw.is_empty() && cap_raw.trim().is_empty() {
+                reject = Some(format!(
+                    "kernel validation failed: phase {} capability is whitespace-only nonsense", i + 1));
+                break;
+            }
+            let cap = cap_raw.trim().to_string();
+            if cap.chars().count() > 40 {
+                reject = Some(format!(
+                    "kernel validation failed: phase {} capability is longer than 40 characters", i + 1));
+                break;
+            }
+            phases.push((t, cap, desc));
+        }
+    }
+    // completion may be empty — the honest default stands in
+    let completion_final = if p_completion.is_empty() {
+        "evidence recorded and the operator approves".to_string()
+    } else {
+        p_completion.clone()
+    };
+
+    // LEARN — always: the Executive's memory of the undertaking, rejects
+    // included (same shape as the tick's deliberation item, tagged undertake)
+    let remember = |st: &mut Store, verdict: &str, extra: Value| -> Result<String> {
+        let k = store::KnowledgeItem {
+            id: new_id("k"),
+            title: format!("legion undertake {ts}"),
+            content: json!({
+                "objective": objective,
+                "verdict": verdict,
+                "reasoning": p_reasoning,
+                "extra": extra,
+            }).to_string(),
+            kind: "deliberation".into(),
+            contributed_by: brain_id.clone(),
+            source: "executive".into(),
+            confidence: 0.5,
+            tags: vec!["executive".into(), "undertake".into()],
+            status: "active".into(),
+            access: "collective".into(),
+            supersedes: String::new(),
+            verifications: vec![],
+            created_at: now_iso(),
+            updated_at: now_iso(),
+        };
+        let kid = k.id.clone();
+        st.knowledge.insert(kid.clone(), k);
+        st.write_knowledge()?;
+        Ok(kid)
+    };
+
+    if let Some(reason) = reject {
+        // NO contract, NO task, NO delegation — the attempt is only learned
+        let (kid, proposal_echo) = {
+            let mut st = shared.store.lock().unwrap();
+            let echo = parsed.clone().unwrap_or(Value::Null);
+            let kid = remember(&mut st, "reject",
+                json!({ "reason": reason.clone(), "proposal": echo.clone() }))?;
+            (kid, echo)
+        };
+        return Ok(TickOutcome {
+            ok: true,
+            status: 200,
+            body: json!({
+                "ok": true,
+                "verdict": "reject",
+                "reason": reason,
+                "reasoning": p_reasoning,
+                "proposal": proposal_echo,
+                "brain": { "member_id": brain_id, "name": brain_name },
+                "knowledge_id": kid,
+            }),
+        });
+    }
+
+    // f. CREATE the contract-governed project: the project contract (draft),
+    // one work child per phase (draft), then activate the whole loop.
+    let mut bus_events: Vec<(String, String)> = Vec::new();
+    let (project_v, phase_rows, kid) = {
+        let mut st = shared.store.lock().unwrap();
+        let project = store::Contract {
+            id: new_id("c"),
+            kind: "project".into(),
+            title: p_title.clone(),
+            objective: objective.clone(), // the operator's objective, verbatim
+            owner_id: "admin".into(),
+            parent_id: String::new(),
+            participants: vec![],
+            obligations: vec![],
+            permissions: vec!["task".into()],
+            prohibitions: vec![],
+            conditions: vec![],
+            evidence: vec![],
+            completion: completion_final.clone(),
+            status: "draft".into(),
+            history: vec![store::ContractEvent { ts: now_iso(), event: "created".into(),
+                detail: "kind project, owner admin (legion undertake)".into() }],
+            created_at: now_iso(),
+            updated_at: now_iso(),
+            seq: 0,
+        };
+        let pid = project.id.clone();
+        st.contract_seq += 1;
+        let mut proj = project;
+        proj.seq = st.contract_seq;
+        st.contracts.insert(pid.clone(), proj);
+        let mut child_ids: Vec<String> = Vec::new();
+        for (pt, _cap, desc) in &phases {
+            let child = store::Contract {
+                id: new_id("c"),
+                kind: "work".into(),
+                title: pt.clone(),
+                objective: String::new(),
+                owner_id: "admin".into(),
+                parent_id: pid.clone(),
+                participants: vec![], // the selected member joins below
+                obligations: vec![desc.clone()],
+                permissions: vec!["task".into()],
+                prohibitions: vec![],
+                conditions: vec![],
+                evidence: vec![],
+                completion: String::new(),
+                status: "draft".into(),
+                history: vec![store::ContractEvent { ts: now_iso(), event: "created".into(),
+                    detail: format!("kind work, owner admin, phase of project {pid}") }],
+                created_at: now_iso(),
+                updated_at: now_iso(),
+                seq: 0,
+            };
+            let cid = child.id.clone();
+            st.contract_seq += 1;
+            let mut ch = child;
+            ch.seq = st.contract_seq;
+            st.contracts.insert(cid.clone(), ch);
+            child_ids.push(cid);
+        }
+        // activate the project and all of its phase children
+        for cid in std::iter::once(pid.clone()).chain(child_ids.iter().cloned()) {
+            if let Some(c) = st.contracts.get_mut(&cid) {
+                c.status = "active".into();
+                c.updated_at = now_iso();
+                c.history.push(store::ContractEvent {
+                    ts: now_iso(), event: "activated".into(), detail: String::new() });
+            }
+        }
+        st.write_contracts()?;
+        // one audit for the whole undertaking: project id + phase count
+        st.audit("legion-undertake", &format!(
+            "legion undertake: project {pid} '{}' with {} phase contract(s); objective: {}",
+            p_title, phases.len(), trunc(&objective, 200)))?;
+        bus_events.push((format!("LEGION.v1.contract.{pid}.events"),
+            json!({ "event": "created", "objective": objective, "ts": now_iso() }).to_string()));
+
+        // g. SELECT + DELEGATE — through the SAME kernel the contract route
+        // uses, never a duplicate. Members: non-revoked, never the brain,
+        // capability-matched when the phase names one — available-first,
+        // name-sorted, take 1.
+        let mut phase_rows: Vec<Value> = Vec::new();
+        for (i, cid) in child_ids.iter().enumerate() {
+            let (pt, cap, desc) = phases[i].clone();
+            let mut cands: Vec<&Member> = st.members.values()
+                .filter(|m| m.id != brain_id && m.admin_status != "revoked")
+                .filter(|m| cap.is_empty() || m.capabilities.iter().any(|c| c == &cap))
+                .collect();
+            cands.sort_by(|a, b| b.available().cmp(&a.available())
+                .then_with(|| a.name.cmp(&b.name)));
+            let Some((mid, mname)) = cands.first()
+                .map(|m| (m.id.clone(), m.name.clone())) else {
+                phase_rows.push(json!({ "contract_id": cid, "title": pt,
+                    "status": "active", "assigned": false,
+                    "reason": if cap.is_empty() { "no member available".to_string() }
+                              else { format!("no member with capability {cap}") } }));
+                continue;
+            };
+            // the selected member joins the phase contract: responsibility
+            // follows selection (the kernel's participant rule then holds)
+            if let Some(c) = st.contracts.get_mut(cid) {
+                if !c.participants.contains(&mid) {
+                    c.participants.push(mid.clone());
+                    c.updated_at = now_iso();
+                }
+            }
+            let task_title = format!("{pt} — {p_title}");
+            match contract_delegate_kernel(&mut st, cid, &mid, "", &task_title,
+                                           &desc, &cap, "legion-undertake") {
+                Ok(DelegateOutcome::Applied { task_id: tid, .. }) => {
+                    bus_events.push((format!("LEGION.v1.contract.{cid}.events"),
+                        json!({ "event": "delegated", "member_id": mid,
+                                "task_id": tid, "ts": now_iso() }).to_string()));
+                    phase_rows.push(json!({ "contract_id": cid, "title": pt,
+                        "status": "active", "assigned": true,
+                        "member_id": mid, "member_name": mname, "task_id": tid }));
+                }
+                Err((_status, error)) => {
+                    // the kernel refused — reported honestly, phase stays open
+                    phase_rows.push(json!({ "contract_id": cid, "title": pt,
+                        "status": "active", "assigned": false, "reason": error }));
+                }
+            }
+        }
+        st.write_contracts()?;
+        let kid = remember(&mut st, "apply", json!({
+            "project": { "id": pid, "title": p_title, "completion": completion_final },
+            "phases": phase_rows.clone(),
+        }))?;
+        (json!({ "id": pid, "title": p_title, "status": "active",
+                 "completion": completion_final }),
+         phase_rows, kid)
+    };
+    for (subject, payload) in &bus_events {
+        if let Some(bus) = &shared.bus {
+            bus.publish(subject, payload);
+        }
+    }
+    shared.bump();
+
+    // h. one report, one entity
+    Ok(TickOutcome {
+        ok: true,
+        status: 200,
+        body: json!({
+            "ok": true,
+            "verdict": "apply",
+            "project": project_v,
+            "phases": phase_rows,
+            "reasoning": p_reasoning,
+            "brain": { "member_id": brain_id, "name": brain_name },
+            "knowledge_id": kid,
+        }),
+    })
 }
 
 // ------------------------------------------------------------------ server

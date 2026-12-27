@@ -341,6 +341,53 @@ pub struct Approval {
     pub decided_at: String,
 }
 
+// ---- Contracts (contract-governance slice 1) --------------------------------
+//
+// The EIC pattern applied to the collective: orchestration becomes contract
+// interpretation. A contract is an AUTHORISED RESPONSIBILITY with defined
+// boundaries — obligations, permissions, prohibitions — that a member can
+// hold and work inside. Delegation through a contract is decided by the
+// deterministic kernel in main.rs, never by whoever holds the credentials.
+//
+// LEDGER DISCIPLINE (slice 1 honesty): contract lifecycle events live in the
+// per-record `history` Vec and audit.jsonl only. They deliberately do NOT go
+// into executive-ledger.jsonl — that hash chain is the Executive's
+// deliberation record, not a general event log. The unified hash-chained
+// evidence ledger (EIC §14.2 style) is a later slice.
+
+pub const CONTRACT_KINDS: [&str; 4] = ["project", "work", "membership", "relationship"];
+pub const CONTRACT_STATUS: [&str; 6] =
+    ["draft", "active", "suspended", "fulfilled", "breached", "cancelled"];
+
+/// Delegation/lifecycle trail on a contract — same shape as Task.history.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContractEvent { pub ts: String, pub event: String, pub detail: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Contract {
+    pub id: String,
+    #[serde(default)] pub kind: String, // project|work|membership|relationship
+    pub title: String,
+    #[serde(default)] pub objective: String,
+    pub owner_id: String, // a member id, or the admin pseudo-id "admin"
+    #[serde(default)] pub parent_id: String, // "" for roots — nested loops
+    #[serde(default)] pub participants: Vec<String>, // member ids
+    #[serde(default)] pub obligations: Vec<String>,
+    #[serde(default)] pub permissions: Vec<String>, // granted action verbs, e.g. "task"
+    #[serde(default)] pub prohibitions: Vec<String>, // forbidden action substrings
+    #[serde(default)] pub conditions: Vec<String>,
+    #[serde(default)] pub evidence: Vec<String>, // appended: deliverable/test references
+    #[serde(default)] pub completion: String,    // acceptance criteria
+    #[serde(default = "default_draft")] pub status: String,
+    #[serde(default)] pub history: Vec<ContractEvent>,
+    #[serde(default = "now_iso")] pub created_at: String,
+    #[serde(default)] pub updated_at: String,
+    /// monotonic creation sequence — created_at has one-second resolution, so
+    /// same-second ties order by this (deterministic state law)
+    #[serde(default)] pub seq: u64,
+}
+fn default_draft() -> String { "draft".into() }
+
 // ---- Collective Knowledge Fabric (ARCHITECTURE §0b) ------------------------
 
 pub const KNOWLEDGE_KINDS: [&str; 6] =
@@ -422,10 +469,13 @@ pub struct Store {
     pub perms: HashMap<String, PermRule>,
     pub knowledge: HashMap<String, KnowledgeItem>,
     pub approvals: HashMap<String, Approval>,
+    pub contracts: HashMap<String, Contract>,
     pub audit: Vec<AuditEvent>,
     /// 7.3: pulled remote manifests, one per federated node url.
     pub federated: Vec<FederatedNode>,
     pub msg_seq: u64,
+    /// monotonic contract creation sequence (same-second ordering tie-break)
+    pub contract_seq: u64,
 }
 
 impl Store {
@@ -443,14 +493,17 @@ impl Store {
             perms: Self::read_map(dir.join("permissions.json"))?,
             knowledge: Self::read_map(dir.join("knowledge.json"))?,
             approvals: Self::read_map(dir.join("approvals.json"))?,
+            contracts: Self::read_map(dir.join("contracts.json"))?,
             audit: Self::read_audit(dir.join("audit.jsonl"))?,
             federated: Self::read_federated(dir.join("federated.json"))?,
             msg_seq: 0,
+            contract_seq: 0,
         };
         // seq must RESUME above the stored history — a restart resetting the
         // counter to 0 would hand out seqs below old messages and make
         // since=<old-max> polls (connectors, bridges) permanently blind.
         st.msg_seq = st.messages.iter().map(|m| m.seq).max().unwrap_or(0);
+        st.contract_seq = st.contracts.values().map(|c| c.seq).max().unwrap_or(0);
         st.migrate_credentials();
         Ok(st)
     }
@@ -564,6 +617,12 @@ impl Store {
         let mut v: Vec<&Approval> = self.approvals.values().collect();
         v.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         Self::write_map(self.dir.join("approvals.json"), v)
+    }
+
+    pub fn write_contracts(&self) -> Result<()> {
+        let mut v: Vec<&Contract> = self.contracts.values().collect();
+        v.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        Self::write_map(self.dir.join("contracts.json"), v)
     }
 
     /// 7.3: pulled remote manifests (federated.json). No secret material is
