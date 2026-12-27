@@ -32,6 +32,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 POLL_S = 3.0
 BEAT_S = 30.0
+INGEST_S = 15 * 60  # 6.3: session -> knowledge fabric sweep cadence
 
 
 def _http(method, url, token=None, body=None, timeout=90):
@@ -184,6 +185,33 @@ class Connector:
                 continue
             time.sleep(BEAT_S)
 
+    def ingest_loop(self):
+        # 6.3: monkey chat sessions -> the knowledge fabric (private items),
+        # one sweep ~20s after start, then every 15 min. Quiet on failure:
+        # the next tick retries, the GUI never notices.
+        try:
+            sys.path.insert(0, os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "legion"))
+            import session_ingest
+        except Exception as e:
+            self.log(f"session ingest unavailable: {type(e).__name__}: {e}")
+            return
+        sdir = os.path.join(_minion_home(), "sessions")
+        time.sleep(20)
+        while True:
+            try:
+                out = session_ingest.ingest_sessions(
+                    sdir, self.url, self.state.get("member_cred") or self.admin,
+                    contributed_by=self.state.get("member_id", ""))
+                if out.get("ingested") or out.get("errors"):
+                    self.log(f"session ingest: {out.get('ingested', 0)} ingested, "
+                             f"{out.get('skipped', 0)} skipped, "
+                             f"{len(out.get('errors', []))} errors")
+            except Exception as e:
+                self.log(f"session ingest error: {type(e).__name__}: {e}")
+            time.sleep(INGEST_S)
+
     def poll_loop(self):
         # start from NOW: skip the historical mailbox — a fresh connector
         # answers mail that arrives while it is resident, not history
@@ -237,6 +265,7 @@ class Connector:
             self.log("no identity — connector standing down")
             return
         threading.Thread(target=self.heartbeat_loop, daemon=True).start()
+        threading.Thread(target=self.ingest_loop, daemon=True).start()
         self.poll_loop()
 
 

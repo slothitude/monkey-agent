@@ -31,4 +31,4 @@ ENV LEGION_BUS_TOKEN=""
 # volume or the collective gets amnesia on restart.
 VOLUME /data
 EXPOSE 8601
-ENTRYPOINT ["/bin/sh", "-c", "exec /usr/local/bin/legion-core --port 8601 --data /data ${LEGION_BUS_URL:+--nats $LEGION_BUS_URL} ${LEGION_BUS_TOKEN:+--nats-token $LEGION_BUS_TOKEN}"]
+ENTRYPOINT ["/bin/sh", "-c", "exec /usr/local/bin/legion-core --listen-all --port 8601 --data /data ${LEGION_BUS_URL:+--nats $LEGION_BUS_URL} ${LEGION_BUS_TOKEN:+--nats-token $LEGION_BUS_TOKEN}"]

@@ -83,6 +83,7 @@ heuristics on path/command) and gated by the approval modal unless `--yolo`.
 ## LEGION — Universal AI Collective 🐒🐒🐒
 
 **Many minds. One collective. Made by monkeys.**
+*The collective is greater than one.*
 
 LEGION is the layer that removes the artificial divisions between AI systems:
 any AI (a Monkey instance, a Claude-based agent, a Qwen service, big-llm's

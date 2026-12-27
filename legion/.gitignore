@@ -1,0 +1,22 @@
+# rust
+target/
+
+# build + packaging artifacts
+dist/
+backups/
+__pycache__/
+
+# live node state — never publish the collective's memory
+legion-node/
+data/
+
+# live credentials — never publish
+bridge_creds.json
+providers.json
+
+# monkey homes created by tests (carry member credentials)
+tests/home*/
+
+# dev artifacts
+shots/
+*.log

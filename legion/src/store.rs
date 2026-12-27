@@ -134,6 +134,56 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
+
+    /// 7.3: the manifest signature scheme must survive the full wire
+    /// round-trip — serialize {node,members} once → sign → serve that same
+    /// body with the sig appended → pull side parses the response and
+    /// re-canonicalizes {node,members} → digest must match. serde_json's
+    /// default object map is order-deterministic, so re-serialization of the
+    /// parsed values is byte-identical to what was signed.
+    #[test]
+    fn federation_manifest_signature_roundtrip() {
+        let node = serde_json::json!({
+            "name": "rog", "impl": "legion-core", "ts": "2026-01-01T00:00:00Z"
+        });
+        let members = vec![
+            serde_json::json!({ "id": "m-1", "name": "monkey", "capabilities": ["coding"],
+                                "presence": "available", "member_type": "native" }),
+            serde_json::json!({ "id": "m-2", "name": "big-llm", "capabilities": [],
+                                "presence": "administrative", "member_type": "remote" }),
+        ];
+        let secret = "hunter2";
+        let canonical =
+            serde_json::to_string(&serde_json::json!({ "node": node, "members": members })).unwrap();
+        let sig = sha256_hex(format!("{secret}{canonical}").as_bytes());
+        // serve: canonical body + sig appended (as federation_manifest does)
+        let mut served: serde_json::Value = serde_json::from_str(&canonical).unwrap();
+        served["sig"] = serde_json::json!(sig);
+        let wire = serde_json::to_string(&served).unwrap();
+        // pull: parse the response and verify exactly as the pull route does
+        let got: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        let canonical2 = serde_json::to_string(&serde_json::json!({
+            "node": got["node"].clone(), "members": got["members"].clone()
+        })).unwrap();
+        assert_eq!(canonical2, canonical);
+        assert_eq!(sha256_hex(format!("{secret}{canonical2}").as_bytes()), got["sig"]);
+        // and a wrong secret must not verify
+        assert_ne!(sha256_hex(format!("nope{canonical2}").as_bytes()), got["sig"]);
+        // federated.json storage round-trip
+        let fed = FederatedNode {
+            url: "http://localhost:8601".into(), name: "rog".into(),
+            fetched_at: "2026-01-01T00:00:00Z".into(),
+            members: vec![FederatedMember {
+                id: "m-1".into(), name: "monkey".into(),
+                capabilities: vec!["coding".into()], presence: "available".into(),
+            }],
+        };
+        let txt = serde_json::to_string_pretty(&vec![&fed]).unwrap();
+        let back: Vec<FederatedNode> = serde_json::from_str(&txt).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].members[0].name, "monkey");
+        assert_eq!(back[0].members[0].presence, "available");
+    }
 }
 
 // ------------------------------------------------------------- entities
@@ -328,6 +378,34 @@ fn default_conf() -> f64 { 0.5 }
 fn default_active_s() -> String { "active".into() }
 fn default_access() -> String { "collective".into() }
 
+// ---- Federation v1 (roadmap 7.3): signed node-directory exchange ------------
+//
+// A node advertises its directory (names + capabilities + presence ONLY —
+// never credentials, harness ids, or message data) as a signed manifest and
+// pulls the same from peers. The federation secret itself lives ONLY in the
+// LEGION_FED_SECRET environment variable of each node and is NEVER persisted
+// here: federated.json stores no secret, no secret hash, nothing derived from
+// it — only the public directory view the remote already advertises.
+
+/// One member as advertised in a remote node's manifest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FederatedMember {
+    pub id: String,
+    pub name: String,
+    #[serde(default)] pub capabilities: Vec<String>,
+    #[serde(default)] pub presence: String,
+}
+
+/// A remote node's pulled manifest. `federated.json` holds one entry per
+/// remote url; a pull REPLACES (upserts) the entry for its url.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FederatedNode {
+    pub url: String,
+    pub name: String,
+    pub fetched_at: String,
+    pub members: Vec<FederatedMember>,
+}
+
 // ------------------------------------------------------------- store
 
 pub struct Store {
@@ -344,6 +422,8 @@ pub struct Store {
     pub knowledge: HashMap<String, KnowledgeItem>,
     pub approvals: HashMap<String, Approval>,
     pub audit: Vec<AuditEvent>,
+    /// 7.3: pulled remote manifests, one per federated node url.
+    pub federated: Vec<FederatedNode>,
     pub msg_seq: u64,
 }
 
@@ -363,8 +443,13 @@ impl Store {
             knowledge: Self::read_map(dir.join("knowledge.json"))?,
             approvals: Self::read_map(dir.join("approvals.json"))?,
             audit: Self::read_audit(dir.join("audit.jsonl"))?,
+            federated: Self::read_federated(dir.join("federated.json"))?,
             msg_seq: 0,
         };
+        // seq must RESUME above the stored history — a restart resetting the
+        // counter to 0 would hand out seqs below old messages and make
+        // since=<old-max> polls (connectors, bridges) permanently blind.
+        st.msg_seq = st.messages.iter().map(|m| m.seq).max().unwrap_or(0);
         st.migrate_credentials();
         Ok(st)
     }
@@ -478,6 +563,19 @@ impl Store {
         let mut v: Vec<&Approval> = self.approvals.values().collect();
         v.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         Self::write_map(self.dir.join("approvals.json"), v)
+    }
+
+    /// 7.3: pulled remote manifests (federated.json). No secret material is
+    /// ever written here — see the federation section comment above.
+    fn read_federated(p: PathBuf) -> Result<Vec<FederatedNode>> {
+        if !p.exists() { return Ok(Vec::new()); }
+        Ok(serde_json::from_str(&fs::read_to_string(&p)?)?)
+    }
+
+    pub fn write_federated(&self) -> Result<()> {
+        let mut v = self.federated.clone();
+        v.sort_by(|a, b| a.url.cmp(&b.url));
+        Self::write_atomic(self.dir.join("federated.json"), &serde_json::to_string_pretty(&v)?)
     }
 
     /// Scored retrieval over title/tags/content (title ×3, tags ×2).

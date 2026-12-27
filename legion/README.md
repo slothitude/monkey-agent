@@ -1,6 +1,7 @@
 # LEGION — Universal AI Collective 🐒🐒🐒
 
 **Many minds. One collective. Made by monkeys.**
+*The collective is greater than one.*
 
 The Rust node that lets any AI join as an independently identifiable,
 addressable member: permanent identity, default-deny messaging (grants gate

@@ -146,7 +146,7 @@ fn respond_json<T: serde::Serialize>(stream: &mut TcpStream, status: usize, v: &
     let s = match status {
         200 => "200 OK", 201 => "201 Created", 400 => "400 Bad Request",
         401 => "401 Unauthorized", 403 => "403 Forbidden", 404 => "404 Not Found",
-        409 => "409 Conflict", _ => "500 Internal Server Error",
+        409 => "409 Conflict", 502 => "502 Bad Gateway", _ => "500 Internal Server Error",
     };
     respond(stream, s, "application/json; charset=utf-8", body.as_bytes());
 }
@@ -201,6 +201,160 @@ fn transport_state(shared: &Shared) -> Value {
     }
 }
 
+// ------------------------------------------------ federation v1 (roadmap 7.3)
+//
+// Node-to-node SIGNED DIRECTORY EXCHANGE. Each node advertises its member
+// directory — names + capabilities + presence ONLY (no credentials, no
+// harness ids, no message data ever cross the wire) — as a manifest whose
+// body is signed with sha256(LEGION_FED_SECRET + canonical {node,members}).
+// The secret lives ONLY in the environment: it is never persisted to disk,
+// never hashed into the store, never written to federated.json, and never
+// echoed in a response or audit line. No env var = federation off (403).
+
+/// Node identity for manifests: COMPUTERNAME (Windows) → LEGION_NODE_NAME
+/// → "legion-node".
+fn federation_node_name() -> String {
+    for key in ["COMPUTERNAME", "LEGION_NODE_NAME"] {
+        if let Ok(v) = std::env::var(key) {
+            let v = v.trim().to_string();
+            if !v.is_empty() { return v; }
+        }
+    }
+    "legion-node".into()
+}
+
+/// The federation secret, read fresh from env on every use. Empty/unset
+/// means federation is disabled on this node — the honest off-switch.
+fn federation_secret() -> Option<String> {
+    std::env::var("LEGION_FED_SECRET").ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// GET /v1/federation/manifest. This is the one unauthenticated /v1 route
+/// (node-to-node pulls send no Bearer): the shared-secret signature over the
+/// body is the authenticity proof, and the env off-switch gates whether the
+/// directory is advertised at all. Advertises every member that is NOT
+/// revoked; presence is "administrative" when an admin state is set
+/// (suspended/failed — revoked never leaves the node), "available" when the
+/// member is online/idle now, else "unavailable".
+fn federation_manifest(shared: &Arc<Shared>, stream: &mut TcpStream) -> Result<()> {
+    let Some(secret) = federation_secret() else {
+        err_json(stream, 403, "federation disabled on this node (no LEGION_FED_SECRET)");
+        return Ok(());
+    };
+    let st = shared.store.lock().unwrap();
+    let mut advertised: Vec<&Member> = st.members.values()
+        .filter(|m| m.admin_status != "revoked")
+        .collect();
+    advertised.sort_by(|a, b| a.name.cmp(&b.name)); // deterministic manifests
+    let members: Vec<Value> = advertised.iter().map(|m| {
+        let presence = if store::ADMIN_STATES.contains(&m.admin_status.as_str()) {
+            "administrative"
+        } else if m.available() {
+            "available"
+        } else {
+            "unavailable"
+        };
+        json!({ "id": m.id, "name": m.name, "capabilities": m.capabilities,
+                "presence": presence, "member_type": m.member_type })
+    }).collect();
+    drop(st);
+    let node = json!({ "name": federation_node_name(), "impl": "legion-core", "ts": now_iso() });
+    // Sign the canonical compact JSON of {node, members} EXACTLY as it is
+    // serialized into this response: serialize once, sign that string, then
+    // serve that same string with the signature appended.
+    let canonical = serde_json::to_string(&json!({ "node": node, "members": members }))?;
+    let sig = store::sha256_hex(format!("{secret}{canonical}").as_bytes());
+    let mut out: Value = serde_json::from_str(&canonical)?;
+    out["sig"] = json!(sig);
+    respond_json(stream, 200, &out);
+    Ok(())
+}
+
+/// Raw stdlib HTTP/1.1 GET for the federation manifest pull (7.3).
+/// Honest limits, documented: no TLS, no redirects, and NO chunked
+/// transfer-encoding — LEGION nodes always answer with Content-Length
+/// (see respond()), which is the only peer this client is contracted to
+/// talk to. A chunked answer is refused with an explicit error, never
+/// mis-parsed.
+fn http_get_manifest(url: &str) -> std::result::Result<Value, String> {
+    use std::net::ToSocketAddrs;
+    let rest = url.strip_prefix("http://").ok_or("url must be http://host:port")?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() { return Err("url has no host".into()); }
+    // (bare IPv6 literals are out of scope — rsplit_once(':') would split them)
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| "bad port in url")?),
+        None => (authority, 80u16),
+    };
+    let addrs: Vec<_> = (host, port).to_socket_addrs()
+        .map_err(|e| format!("resolve {host} failed: {e}"))?.collect();
+    let mut sock = None;
+    let mut last_err = "no addresses resolved".to_string();
+    for a in &addrs {
+        match TcpStream::connect_timeout(a, Duration::from_secs(10)) {
+            Ok(s) => { sock = Some(s); break; }
+            Err(e) => last_err = format!("connect {a} failed: {e}"),
+        }
+    }
+    let mut stream = sock.ok_or(last_err)?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: legion-core/0.1 federation-pull\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).map_err(|e| format!("send failed: {e}"))?;
+    let _ = stream.flush();
+
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| format!("stream: {e}"))?);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).map_err(|e| format!("read failed: {e}"))?;
+    let code: u16 = status_line.split_whitespace().nth(1)
+        .and_then(|c| c.parse().ok()).ok_or("malformed HTTP status line")?;
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+    loop {
+        let mut h = String::new();
+        reader.read_line(&mut h).map_err(|e| format!("read failed: {e}"))?;
+        let h = h.trim();
+        if h.is_empty() { break; }
+        if let Some((k, v)) = h.split_once(':') {
+            let k = k.trim().to_lowercase();
+            let v = v.trim().to_string();
+            if k == "content-length" { content_length = v.parse().ok(); }
+            if k == "transfer-encoding" && v.to_lowercase().contains("chunked") { chunked = true; }
+        }
+    }
+    if chunked {
+        return Err("remote answered with chunked transfer-encoding — unsupported by the stdlib pull client (legion nodes always answer with Content-Length)".into());
+    }
+    let mut body: Vec<u8> = Vec::new();
+    match content_length {
+        // loop-read until Content-Length is satisfied
+        Some(len) => {
+            while body.len() < len {
+                let mut chunk = [0u8; 8192];
+                let n = reader.read(&mut chunk).map_err(|e| format!("body read failed: {e}"))?;
+                if n == 0 { break; }
+                body.extend_from_slice(&chunk[..n]);
+            }
+            if body.len() < len {
+                return Err("connection closed before the full manifest body arrived".into());
+            }
+            body.truncate(len);
+        }
+        // no Content-Length: peer signalled the end by closing (Connection: close)
+        None => { reader.read_to_end(&mut body).map_err(|e| format!("body read failed: {e}"))?; }
+    }
+    if code != 200 {
+        return Err(format!("remote answered HTTP {code}"));
+    }
+    serde_json::from_slice(&body).map_err(|e| format!("manifest is not valid JSON: {e}"))
+}
+
 // ------------------------------------------------------------------ api
 
 fn handle_api(
@@ -211,6 +365,15 @@ fn handle_api(
     body: &[u8],
     stream: &mut TcpStream,
 ) -> Result<()> {
+    // 7.3: the federation manifest is the one unauthenticated /v1 route —
+    // node-to-node pulls send no Bearer credential; the shared-secret
+    // signature over the manifest body is the authenticity proof, and a
+    // missing LEGION_FED_SECRET is the honest 403 off-switch.
+    if method == "GET"
+        && path.split('?').next().unwrap_or(path).trim_end_matches('/') == "/v1/federation/manifest"
+    {
+        return federation_manifest(shared, stream);
+    }
     let Some(principal) = authenticate(shared, headers) else {
         err_json(stream, 401, "authentication required (Bearer admin-token / harness-cred / member-cred)");
         return Ok(());
@@ -569,7 +732,7 @@ fn handle_api(
             let cap = query_param(path, "capability").unwrap_or_default().to_lowercase();
             let name_q = query_param(path, "name").unwrap_or_default().to_lowercase();
             let avail = query_param(path, "available").as_deref() == Some("true");
-            let items: Vec<Value> = st.members.values()
+            let mut items: Vec<Value> = st.members.values()
                 .filter(|m| m.effective_presence() != "revoked")
                 .filter(|m| cap.is_empty()
                     || m.capabilities.iter().any(|c| c.to_lowercase().contains(&cap)))
@@ -577,6 +740,25 @@ fn handle_api(
                 .filter(|m| !avail || m.available())
                 .map(|m| st.member_public(m))
                 .collect();
+            // 7.3 merged discovery: federated members from pulled manifests
+            // are appended, clearly marked "federated": true, and are NOT
+            // actionable — mail/task routes resolve ids against the LOCAL
+            // directory only, so a federated id cannot be addressed or
+            // assigned work (intentional; the directory view is read-only).
+            for node in &st.federated {
+                for fm in &node.members {
+                    if !cap.is_empty()
+                        && !fm.capabilities.iter().any(|c| c.to_lowercase().contains(&cap)) { continue; }
+                    if !name_q.is_empty() && !fm.name.to_lowercase().contains(&name_q) { continue; }
+                    if avail && fm.presence != "available" { continue; }
+                    items.push(json!({
+                        "id": fm.id, "name": fm.name,
+                        "capabilities": fm.capabilities, "presence": fm.presence,
+                        "available": fm.presence == "available",
+                        "federated": true, "node": node.name, "node_url": node.url,
+                    }));
+                }
+            }
             let count = items.len();
             respond_json(stream, 200, &json!({ "count": count, "items": items }));
         }
@@ -1629,6 +1811,84 @@ fn handle_api(
             }
             respond_json(stream, 200, &out);
         }
+        // ---- federation v1 (7.3): signed node-directory exchange -----------
+        // (GET /v1/federation/manifest is handled pre-auth at the top of
+        // handle_api — node-to-node pulls send no Bearer.)
+        ("POST", "federation", "pull", "") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            let url = body_v.get("url").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let secret = body_v.get("secret").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if url.is_empty() || secret.is_empty() {
+                err_json(stream, 400, "url and secret are required");
+                return Ok(());
+            }
+            // Fetch {url}/v1/federation/manifest over raw stdlib HTTP (see
+            // http_get_manifest for the documented limits: no TLS, no
+            // chunked-encoding, legion peers answer with Content-Length).
+            let full_url = format!("{}/v1/federation/manifest", url.trim_end_matches('/'));
+            let manifest = match http_get_manifest(&full_url) {
+                Ok(m) => m,
+                Err(e) => {
+                    err_json(stream, 502, &format!("manifest fetch failed: {e}"));
+                    return Ok(());
+                }
+            };
+            // Verify the signature: sha256(remote_secret + canonical
+            // {node,members}) recomputed over exactly what arrived. The
+            // comparison is a plain == (documented decision): the MAC covers
+            // only non-secret directory data, so a timing side-channel here
+            // could at most leak the digest of public data — never the secret.
+            let sig = manifest.get("sig").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let node_v = manifest.get("node").cloned().unwrap_or(Value::Null);
+            let members_v = manifest.get("members").cloned().unwrap_or(Value::Null);
+            if sig.is_empty() || node_v.is_null() || !members_v.is_array() {
+                err_json(stream, 403, "manifest signature invalid");
+                return Ok(());
+            }
+            let canonical = serde_json::to_string(&json!({ "node": node_v, "members": members_v }))
+                .unwrap_or_default();
+            let expect = store::sha256_hex(format!("{secret}{canonical}").as_bytes());
+            if sig != expect {
+                err_json(stream, 403, "manifest signature invalid");
+                return Ok(());
+            }
+            let members: Vec<store::FederatedMember> = match serde_json::from_value(members_v) {
+                Ok(m) => m,
+                Err(e) => {
+                    err_json(stream, 400, &format!("manifest members malformed: {e}"));
+                    return Ok(());
+                }
+            };
+            let name = node_v.get("name").and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty()).unwrap_or("unknown-node").to_string();
+            let count = members.len();
+            // Upsert by url: a pull REPLACES that remote's whole entry.
+            let entry = store::FederatedNode {
+                url: url.clone(), name: name.clone(), fetched_at: now_iso(), members,
+            };
+            let mut st = shared.store.lock().unwrap();
+            st.federated.retain(|n| n.url != url);
+            st.federated.push(entry);
+            st.write_federated()?;
+            // audit carries url + node name + count only — never the secret
+            st.audit("federation", &format!("pulled manifest from {url}: node '{name}', {count} members"))?;
+            drop(st);
+            shared.bump();
+            respond_json(stream, 200, &json!({ "ok": true, "node": name, "members": count }));
+        }
+        ("GET", "federation", "nodes", "") => {
+            if !admin {
+                err_json(stream, 403, "admin only");
+                return Ok(());
+            }
+            let st = shared.store.lock().unwrap();
+            let items: Vec<Value> = st.federated.iter().map(|n| json!(n)).collect();
+            let count = items.len();
+            respond_json(stream, 200, &json!({ "count": count, "items": items }));
+        }
         // ---- misc -------------------------------------------------------------
         ("GET", "stats", "", "") => respond_json(stream, 200, &stats(shared)),
         (_, "activity", "", "") => {
@@ -1700,6 +1960,18 @@ fn main() -> Result<()> {
     let mut port: u16 = 8601;
     let mut data = PathBuf::from("legion-data");
     let mut admin_token = std::env::var("LEGION_TOKEN").ok().filter(|s| !s.is_empty());
+    // token-from-file (systemd hardening): LEGION_TOKEN_FILE points at a
+    // chmod-600 file holding the admin token; --token / LEGION_TOKEN win
+    if let Ok(tf) = std::env::var("LEGION_TOKEN_FILE") {
+        if admin_token.is_none() {
+            if let Ok(t) = std::fs::read_to_string(&tf) {
+                let t = t.trim();
+                if !t.is_empty() {
+                    admin_token = Some(t.to_string());
+                }
+            }
+        }
+    }
     let mut listen_all = false;
     let mut nats_url = std::env::var("LEGION_NATS").ok().filter(|s| !s.is_empty());
     let mut nats_token = std::env::var("LEGION_NATS_TOKEN").ok().unwrap_or_default();

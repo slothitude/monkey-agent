@@ -105,7 +105,7 @@ Done when: Gate 3 prints pass — an external brain participates as a member.
 |---|---|---|
 | 6.1 | [x] `KnowledgeItem.access`: `collective` (default) / `project:<id>` / `private` — validated at create (400 on bad prefix); serde default keeps old data loading | frozen field addition (rev 3) |
 | 6.2 | [x] Retrieval filters by ACL: admin sees all; a member sees collective + own private + own project items (projects are not yet entities — ownership by contribution is the documented simplification); harnesses act as their first owned member, else collective-only. List + search share one filter | search + SSE unchanged |
-| 6.3 | [ ] Conversation ingestion: monkey sessions (`~/.minion/sessions`) → fabric via connector, provenance `session:<id>` | the army's chat history becomes searchable |
+| 6.3 | [x] Conversation ingestion: `session_ingest.py` + a connector ingest loop — monkey sessions (`<home>/sessions/<id>.json`, engine shape mirrored) become **private** knowledge items, provenance `source: session:<id>`, hash-authoritative state (unchanged skipped, changed re-contributed as the newest digest; **proven**: gate63 14/14 incl. the ACL check — an outsider sees zero session items) | `tests/gate63_sessions.py` |
 | 6.4 | [x] Knowledge ACL pills in Control Centre (collective faint / private amber / project blue) beside the existing status pills; challenges/supersedes already surfaced | §21: competing claims stay visible |
 | 6.5 | [x] **Acceptance PASSED** — `tests/gate6_knowledge.py` 10/10: Outsider sees the collective item, cannot see private or project:alpha; OwnerA sees all three of their own | spec §42 acceptance |
 
@@ -117,10 +117,10 @@ Done when: Gate 3 prints pass — an external brain participates as a member.
 |---|---|---|
 | 7.1 | [!] SQLite behind the `Store` — **deferred honestly**: rusqlite needs crates.io, which has been down all session; the JSON store stays canonical (atomic tmp+rename writes, shapes frozen). When crates.io returns, the shapes already match | needs crates.io |
 | 7.2 | [x] Credential hashing — **stdlib SHA-256 (hand-rolled, test-vector-verified)** with a per-node salt; plaintext credentials stored as hashes transparently (migration on load), returned exactly once as before; rotation existed (PATCH rotate_credential), revoke = admin_status revoked | §7 security |
-| 7.3 | [ ] Federation — owner-gated by design (signed node-directory exchange); the first pair is planned rog + house-node-x86. Awaiting the owner's go | §"federated LEGION" |
+| 7.3 | [x] Federation v1 (**owner-approved this session**): signed node-directory manifest exchange — `GET /v1/federation/manifest` (names/capabilities/presence ONLY; sha256(secret + canonical body); no creds, no messages), `POST /v1/federation/pull` (admin; raw stdlib HTTP client, sig verified, upsert-by-url → `federated.json`), merged into discovery marked `federated: true` with node + node_url; `LEGION_FED_SECRET` env-only off-switch (403 honest). **Proven live, two nodes rog↔rog:2**: manifest → pull → bad-secret rejected → discovery merged. Cross-node messaging = v2 | `deploy/FEDERATION.md` |
 | 7.4 | [x] Backups: `scripts\backup_legion.ps1` — timestamped zip of the data dir, keeps the last 10; audit export rides the JSONL | |
 | 7.5 | [x] Installers: `deploy\run-legion.bat`, `deploy\build-windows-zip.ps1`, `deploy\legion-core.service` (hardened systemd), `deploy\Dockerfile` (multi-stage; NATS bus external) | |
-| 7.6 | [~] Live-fire: rog + lappy proven end-to-end (node on rog, Alpine envs on lappy over ssh-docker, shared OCI bus); pi + VPS-node legs pending cross-compiled binaries/network — the remaining rehearsal step | §44 |
+| 7.6 | [~] Live-fire: rog + lappy proven end-to-end (node on rog, Alpine envs on lappy over ssh-docker, shared OCI bus); **lappy docker build in progress** (`deploy/lappy-build.sh` — rust:1-bookworm builds the linux binary since rog cannot cross-compile), pi/VPS legs scripted in `deploy/deploy-node.sh`. The first federated pair proven rog↔second-node | §44 |
 
 ---
 
@@ -144,7 +144,7 @@ Done when: Gate 3 prints pass — an external brain participates as a member.
 | 14 | Identity survives model replacement | [x] (model is just a field) |
 | 15 | Directory runs with NATS offline | [x] **proven in Gate 2** (no-bus + unreachable-bus nodes) |
 
-**Gates: Gate 1 ✅ 17/17 · Gate 2 ✅ 8/8 · Gate 3 ✅ 7/7 · Phase 3 ✅ 7/7 · Monkey-member ✅ 5/5 · Collab-wave ✅ 11/11 · Gate 5 ✅ 17/17 · Gate 6 ✅ 10/10 — MVP 15/15 COMPLETE · Phases 4–6 complete · Phase 7 shipped (SQLite + federation deferred, owner-gated).**
+**Gates: Gate 1 ✅ 17/17 · Gate 2 ✅ 8/8 · Gate 3 ✅ 7/7 · Phase 3 ✅ 7/7 · Monkey-member ✅ 5/5 · Collab-wave ✅ 11/11 · Gate 5 ✅ 17/17 · Gate 6 ✅ 10/10 · Gate 6.3 ✅ 14/14 — MVP 15/15 COMPLETE · Phases 4–6 complete · 7.2/7.3/7.4/7.5 shipped · federation live (two-node proven).**
 
 ---
 
